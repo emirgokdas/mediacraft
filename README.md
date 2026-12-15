@@ -32,9 +32,13 @@ Dev modunda reklam alanları kesikli kutu olarak görünür; production'da ID yo
 src/config.ts                  site adı, domain, AdSense ID'leri
 src/data/tools.ts              ana sayfadaki araç kartları (yeni araç = yeni satır)
 src/layouts/ToolPage.astro     araç sayfası şablonu (SEO, schema.org, FAQ, reklam yerleri)
-src/components/Transcriber.astro  Whisper arayüzü (dosya, model, dil, TXT/SRT/VTT)
-src/scripts/whisper.worker.ts  modeli Web Worker'da çalıştırır
-src/pages/                     audio-to-text, srt-subtitle-generator, video-to-text + yasal sayfalar
+src/components/TranscribeWizard.astro adım adım araç: kaynak → ayarlar → transkript → özet
+src/scripts/live-capture.ts           canlı ses (mikrofon, toplantı, bilgisayar sesi, sekme), sessizlikte bölme
+src/scripts/summarize.ts              özet profilleri + motorlar (Chrome Prompt API, WebGPU dil modeli, Chrome Summarizer)
+src/scripts/whisper-client.ts         ortak yardımcılar (cihaz tespiti, formatlar, paylaşılan worker)
+src/scripts/whisper.worker.ts         Whisper'ı Web Worker'da, sıralı kuyrukla çalıştırır
+src/scripts/summary.worker.ts         özet için yerel dil modeli (WebGPU)
+src/pages/                            audio-to-text, srt-subtitle-generator, video-to-text, live-transcription + yasal sayfalar
 ```
 
 Aynı araç 3 farklı arama niyetine 3 ayrı sayfa ile hedefleniyor (farklı başlık, metin, FAQ, varsayılan format).
@@ -48,3 +52,22 @@ Yeni bir varyasyon eklemek için `src/pages/` altına benzer bir sayfa kopyala v
   çok thread'li WASM'ı hızlandırır ama AdSense iframe'lerini bozar.
 - Modeller Hugging Face'ten ilk kullanımda iner ve tarayıcı cache'inde kalır. ONNX runtime WASM'ı jsDelivr'den gelir;
   Vite'ın kopyaladığı ~26 MB'lık kullanılmayan dosya build sonunda silinir (Cloudflare Pages'in 25 MiB limiti).
+
+## Canlı transkripsiyon
+
+- Ses AudioWorklet ile alınır, 16 kHz'e çevrilir. Basit bir ses seviyesi dedektörü konuşmayı doğal duraklamalarda
+  (en az 4 sn, 0.7 sn sessizlik) ya da en geç 20 sn'de böler; her parça Whisper'a sırayla gönderilir.
+- Sadece sessizlik içeren parçalar gönderilmez; Whisper'ın sessizlikte uydurduğu "Thank you." gibi ifadeler filtrelenir.
+- "Browser tab / screen audio" seçeneği `getDisplayMedia` kullanır; kullanıcı "Share tab audio"yu açmalı.
+
+## Özet profilleri
+
+`src/scripts/summarize.ts` içindeki `PROFILES` listesi: Action items, Executive summary, Client recap, Meeting minutes,
+Key points, Study notes, TL;DR. Yeni profil eklemek için listeye bir nesne (başlık, açıklama, ikon, talimat) eklemek yeterli.
+
+Motor seçimi (hepsi cihazda çalışır):
+1. **Chrome Prompt API** (`LanguageModel`, Gemini Nano): İngilizce metinlerde öncelikli, profillere tam uyar.
+2. **Yerel dil modeli** (WebGPU, `summary.worker.ts` içindeki `CANDIDATES`, ilk yüklenebilen kullanılır, ~1 GB): diğer dillerde öncelikli.
+3. **Chrome Summarizer API**: yedek; sadece temel özet türleri, İngilizce çıktı.
+
+Uzun transkriptler parça parça not çıkarılıp sonra birleştirilir.

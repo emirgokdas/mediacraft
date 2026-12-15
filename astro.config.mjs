@@ -25,7 +25,7 @@ const dropUnusedWasm = {
 export default defineConfig({
   site: SITE.url,
   trailingSlash: 'always',
-  integrations: [sitemap(), dropUnusedWasm],
+  integrations: [sitemap({ lastmod: new Date() }), dropUnusedWasm],
   vite: {
     worker: { format: 'es' },
     optimizeDeps: { exclude: ['@huggingface/transformers'] },

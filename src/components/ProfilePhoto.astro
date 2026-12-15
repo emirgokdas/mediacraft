@@ -1,0 +1,367 @@
+---
+// Profil fotoğrafı hazırlayıcı: kare kırpma, daire önizlemesi, "tam sığdır" (bulanık arka plan),
+// platforma göre boyut. Tamamen tarayıcıda çalışır.
+import Icon from './Icon.astro';
+import { DICTS, type Lang } from '../i18n';
+
+export type Platform = 'instagram' | 'whatsapp' | 'x' | 'linkedin' | 'tiktok' | 'youtube';
+interface Props { lang: Lang; platform?: Platform }
+const { lang, platform = 'instagram' } = Astro.props;
+const m = DICTS[lang].pfp;
+const PLATFORMS: { id: Platform; name: string }[] = [
+  { id: 'instagram', name: 'Instagram' }, { id: 'whatsapp', name: 'WhatsApp' }, { id: 'x', name: 'X' },
+  { id: 'linkedin', name: 'LinkedIn' }, { id: 'tiktok', name: 'TikTok' }, { id: 'youtube', name: 'YouTube' },
+];
+---
+<div class="pfp card" id="pf" data-platform={platform} data-i18n={JSON.stringify(m)}>
+  <section data-step="pick">
+    <label class="drop" id="pf-drop">
+      <input type="file" id="pf-file" accept="image/jpeg,image/png,image/webp,.heic,.heif,image/heic,image/heif" hidden />
+      <span class="ic"><Icon name="image" size={26} /></span>
+      <strong>{m.drop}</strong>
+      <small>{m.hint}</small>
+      <span class="btn">{m.choose}</span>
+    </label>
+    <p class="note"><Icon name="lock" size={16} />{m.privacy}</p>
+  </section>
+
+  <section data-step="edit" hidden>
+    <div class="platforms" role="radiogroup" aria-label={m.platform}>
+      {PLATFORMS.map((p) => <button type="button" data-p={p.id} aria-pressed={String(p.id === platform)}>{p.name}</button>)}
+    </div>
+
+    <div class="editor">
+      <div class="frame" id="pf-frame">
+        <canvas id="pf-canvas" width="720" height="720" aria-label={m.preview}></canvas>
+        <div class="ring" aria-hidden="true"></div>
+      </div>
+      <aside class="side">
+        <p class="label">{m.howItLooks}</p>
+        <div class="minis">
+          <figure><canvas class="mini" width="150" height="150" data-s="150"></canvas><figcaption>{m.profileSize}</figcaption></figure>
+          <figure><canvas class="mini" width="56" height="56" data-s="56"></canvas><figcaption>{m.feedSize}</figcaption></figure>
+          <figure><canvas class="mini" width="32" height="32" data-s="32"></canvas><figcaption>{m.commentSize}</figcaption></figure>
+        </div>
+        <p class="spec" id="pf-spec"></p>
+      </aside>
+    </div>
+
+    <div class="controls">
+      <label class="zoom"><Icon name="image" size={16} /><input type="range" id="pf-zoom" min="0" max="1000" value="0" aria-label={m.zoom} /></label>
+      <div class="row">
+        <button type="button" class="secondary small" id="pf-fit">{m.fitWhole}</button>
+        <button type="button" class="secondary small" id="pf-fill">{m.fillCircle}</button>
+        <button type="button" class="secondary small" id="pf-rotate" aria-label={m.rotate}>↻ 90°</button>
+      </div>
+      <div class="bgrow">
+        <span class="label">{m.background}</span>
+        <div class="sw-row" role="radiogroup" aria-label={m.background}>
+          <button type="button" class="sw blur" data-bg="blur" aria-pressed="true" title={m.bgBlur}><span>{m.bgBlur}</span></button>
+          <button type="button" class="sw" data-bg="#ffffff" style="--c:#ffffff" aria-pressed="false" title={m.bgWhite}></button>
+          <button type="button" class="sw" data-bg="#111111" style="--c:#111111" aria-pressed="false" title={m.bgBlack}></button>
+          <button type="button" class="sw" data-bg="#F2A33A" style="--c:#F2A33A" aria-pressed="false" title="#F2A33A"></button>
+          <label class="sw pick" title={m.bgCustom}><input type="color" id="pf-color" value="#7FB3D5" /></label>
+        </div>
+      </div>
+      <p class="tip">{m.dragTip}</p>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="secondary" id="pf-new">{m.newPhoto}</button>
+      <button type="button" class="secondary" id="pf-share" hidden><Icon name="share" size={18} />{m.saveShare}</button>
+      <button type="button" id="pf-dl">{m.download}</button>
+    </div>
+  </section>
+  <div class="error" id="pf-error" role="alert" hidden></div>
+</div>
+
+<style>
+  .pfp { padding: 28px; border-radius: 20px; box-shadow: var(--shadow); }
+  .drop { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 44px 16px; text-align: center; border: 1.5px dashed color-mix(in srgb, var(--teal) 45%, var(--border)); border-radius: 16px; cursor: pointer; background: color-mix(in srgb, var(--teal-soft) 45%, transparent); }
+  .drop:hover, .drop.over { border-color: var(--teal); background: var(--teal-soft); }
+  .drop .ic { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); color: var(--teal); box-shadow: var(--shadow); margin-bottom: 6px; }
+  .drop strong { font-family: var(--font-display); font-size: 1.1rem; }
+  .drop small { color: var(--muted); }
+  .drop .btn { margin-top: 10px; }
+  .note { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: .88rem; margin: 14px 0 0; }
+
+  .platforms { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 0 18px; padding-bottom: 2px; }
+  .platforms::-webkit-scrollbar { display: none; }
+  .platforms button { flex: none; min-height: 38px; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-weight: 600; font-size: .9rem; cursor: pointer; }
+  .platforms button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+
+  .editor { display: grid; grid-template-columns: minmax(0, 420px) 1fr; gap: 28px; align-items: start; }
+  /* Kare çalışma alanı; daire dışı karartılır, böylece platformun keseceği yer görünür */
+  .frame { position: relative; aspect-ratio: 1; width: 100%; border-radius: 14px; overflow: hidden; touch-action: none; cursor: grab; background: #E9EEEC; }
+  .frame:active { cursor: grabbing; }
+  .frame canvas { width: 100%; height: 100%; display: block; }
+  .ring { position: absolute; inset: 0; pointer-events: none; border-radius: 14px; background: radial-gradient(circle at center, transparent 49.6%, rgba(15, 42, 46, .55) 50%); }
+  .ring::after { content: ''; position: absolute; inset: 0; margin: auto; width: 100%; height: 100%; border-radius: 50%; box-shadow: inset 0 0 0 2px rgba(255,255,255,.9); }
+  .side .label { font-weight: 650; margin: 0 0 12px; }
+  .minis { display: flex; align-items: flex-end; gap: 18px; flex-wrap: wrap; }
+  .minis figure { margin: 0; display: grid; justify-items: center; gap: 6px; }
+  .mini { border-radius: 50%; box-shadow: 0 0 0 1px var(--border); background: #fff; }
+  .mini[data-s="150"] { width: 120px; height: 120px; }
+  .mini[data-s="56"] { width: 56px; height: 56px; }
+  .mini[data-s="32"] { width: 32px; height: 32px; }
+  figcaption { font-size: .78rem; color: var(--muted); }
+  .spec { margin: 18px 0 0; font-size: .9rem; color: var(--muted); line-height: 1.5; }
+
+  .controls { margin-top: 18px; display: grid; gap: 12px; }
+  .zoom { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+  .zoom input { flex: 1; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .small { min-height: 40px; padding: 8px 14px; font-size: .9rem; }
+  .bgrow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .bgrow .label { font-weight: 600; font-size: .92rem; }
+  .sw-row { display: flex; gap: 8px; align-items: center; }
+  .sw { width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; border: 2px solid var(--border); background: var(--c); cursor: pointer; overflow: hidden; }
+  .sw[aria-pressed="true"] { border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
+  .sw.blur { width: auto; padding: 0 12px; border-radius: 999px; background: linear-gradient(135deg, #cfe3df, #f6e2c2); font-size: .82rem; font-weight: 650; color: var(--ink); }
+  .sw.pick { background: conic-gradient(#f55, #fd5, #5d5, #5df, #55f, #f5f, #f55); display: inline-block; }
+  .sw.pick input { opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+  .tip { margin: 0; font-size: .85rem; color: var(--muted); }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+  .actions button { display: inline-flex; align-items: center; gap: 6px; }
+  #pf-new { margin-right: auto; }
+  .error { margin-top: 16px; padding: 12px 14px; border-radius: 12px; background: #FBE3E1; color: #8A2B22; }
+
+  @media (max-width: 720px) {
+    .pfp { padding: 16px; border-radius: 18px; }
+    .drop { padding: 30px 14px; }
+    .editor { grid-template-columns: 1fr; gap: 14px; }
+    .frame { max-width: 420px; margin: 0 auto; }
+    .side .label { display: none; }
+    .minis { justify-content: center; }
+    .spec { text-align: center; margin-top: 10px; }
+    .actions button { flex: 1; justify-content: center; }
+    #pf-new { margin-right: 0; flex-basis: 100%; order: 3; }
+  }
+</style>
+
+<script>
+  import { IS_MOBILE } from '../scripts/whisper-client';
+
+  type P = 'instagram' | 'whatsapp' | 'x' | 'linkedin' | 'tiktok' | 'youtube';
+  // Dışa aktarma boyutu: platformun önerisinden küçük olmayan, keskin görünen bir kare
+  const OUT: Record<P, number> = { instagram: 1080, whatsapp: 1080, x: 800, linkedin: 800, tiktok: 720, youtube: 800 };
+
+  const root = document.getElementById('pf') as HTMLElement;
+  const T: Record<string, string> = JSON.parse(root.dataset.i18n!);
+  const t = (k: string, p: Record<string, string | number> = {}) => (T[k] ?? k).replace(/\{(\w+)\}/g, (_, x) => String(p[x] ?? ''));
+  const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
+  const canvas = $<HTMLCanvasElement>('pf-canvas');
+  const ctx = canvas.getContext('2d')!;
+  const zoomEl = $<HTMLInputElement>('pf-zoom');
+
+  let platform = root.dataset.platform as P;
+  let img: ImageBitmap | null = null;
+  let blurSrc: HTMLCanvasElement | null = null;
+  let name = 'profile';
+  let rot = 0;                 // 0, 90, 180, 270
+  let scale = 1;               // görüntü pikseli başına çıktı pikseli (1 birim = karenin kenarı)
+  let minScale = 1, coverScale = 1, maxScale = 4;
+  let cx = 0.5, cy = 0.5;      // görüntünün kare içindeki merkezi (0-1)
+  let bg = 'blur';
+
+  const showError = (msg: string) => { const e = $('pf-error'); e.textContent = msg; e.hidden = false; };
+
+  // --- Dosya alma ---
+  const input = $<HTMLInputElement>('pf-file');
+  input.addEventListener('change', () => { if (input.files?.[0]) load(input.files[0]); input.value = ''; });
+  const drop = $('pf-drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer?.files[0]; if (f) load(f); });
+  document.addEventListener('paste', (e) => { const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/')); if (f) load(f); });
+  $('pf-new').addEventListener('click', () => input.click());
+
+  async function decode(file: File): Promise<ImageBitmap> {
+    try { return await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions); }
+    catch {
+      const { heicTo } = await import('heic-to');
+      return heicTo({ blob: file, type: 'bitmap' }) as Promise<ImageBitmap>;
+    }
+  }
+
+  async function load(file: File) {
+    $('pf-error').hidden = true;
+    try {
+      let b = await decode(file);
+      // Telefonda çok büyük fotoğrafları önce makul bir boyuta indir (bellek)
+      const limit = IS_MOBILE ? 2400 : 4000;
+      if (Math.max(b.width, b.height) > limit) {
+        const k = limit / Math.max(b.width, b.height);
+        const s = await createImageBitmap(b, { resizeWidth: Math.round(b.width * k), resizeHeight: Math.round(b.height * k), resizeQuality: 'high' });
+        b.close(); b = s;
+      }
+      img?.close();
+      img = b;
+      name = file.name.replace(/\.[^.]+$/, '') || 'profile';
+      rot = 0;
+      makeBlur();
+      reset(true);
+      root.querySelectorAll<HTMLElement>('section[data-step]').forEach((s) => (s.hidden = s.dataset.step !== 'edit'));
+      $('pf-share').hidden = !(IS_MOBILE && 'canShare' in navigator);
+      draw();
+    } catch (err) {
+      console.error(err);
+      showError(t('failed'));
+    }
+  }
+
+  // Dönüşe göre görüntünün kare içindeki boyutu
+  const dims = () => (rot % 180 === 0 ? [img!.width, img!.height] : [img!.height, img!.width]);
+
+  function reset(fill: boolean) {
+    const [w, h] = dims();
+    coverScale = 1 / Math.min(w, h);     // kısa kenar kareyi doldurur
+    minScale = 1 / Math.hypot(w, h);     // tüm fotoğraf dairenin içine sığar (köşeler kesilmez)
+    maxScale = coverScale * 5;
+    scale = fill ? coverScale : minScale;
+    cx = 0.5; cy = 0.5;
+    syncZoom();
+  }
+  // Kaydırıcı logaritmik: küçük yakınlaştırmalarda hassas
+  const toSlider = (s: number) => Math.round((Math.log(s / minScale) / Math.log(maxScale / minScale)) * 1000);
+  const fromSlider = (v: number) => minScale * Math.pow(maxScale / minScale, v / 1000);
+  const syncZoom = () => (zoomEl.value = String(toSlider(scale)));
+
+  /** Görüntü kareyi dolduruyorsa boşluk kalmayacak şekilde merkezi sınırla. */
+  function clamp() {
+    const [w, h] = dims();
+    const iw = w * scale, ih = h * scale;
+    const fx = (v: number, size: number) => (size >= 1 ? Math.min(Math.max(v, 1 - size / 2), size / 2) : 0.5);
+    cx = fx(cx, iw); cy = fx(cy, ih);
+  }
+
+  function makeBlur() {
+    // Bulanık arka plan: küçük bir kopyayı büyütmek her tarayıcıda çalışan ucuz bir bulanıklık
+    blurSrc = document.createElement('canvas');
+    blurSrc.width = 24; blurSrc.height = 24;
+    const b = blurSrc.getContext('2d')!;
+    const s = Math.max(24 / img!.width, 24 / img!.height);
+    b.drawImage(img!, 12 - (img!.width * s) / 2, 12 - (img!.height * s) / 2, img!.width * s, img!.height * s);
+  }
+
+  /** Kompozisyonu verilen boyutta bir tuvale çizer. */
+  function render(c: CanvasRenderingContext2D, size: number) {
+    c.save();
+    c.clearRect(0, 0, size, size);
+    if (bg === 'blur') {
+      c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.filter = 'saturate(1.1)';
+      c.drawImage(blurSrc!, -size * 0.1, -size * 0.1, size * 1.2, size * 1.2);
+      c.filter = 'none';
+      c.fillStyle = 'rgba(255,255,255,.08)'; c.fillRect(0, 0, size, size);
+    } else { c.fillStyle = bg; c.fillRect(0, 0, size, size); }
+    c.imageSmoothingQuality = 'high';
+    c.translate(cx * size, cy * size);
+    c.rotate((rot * Math.PI) / 180);
+    const w = img!.width * scale * size, h = img!.height * scale * size;
+    c.drawImage(img!, -w / 2, -h / 2, w, h);
+    c.restore();
+  }
+
+  let raf = 0;
+  function draw() {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => {
+      if (!img) return;
+      render(ctx, canvas.width);
+      root.querySelectorAll<HTMLCanvasElement>('.mini').forEach((m) => {
+        const s = Number(m.dataset.s) * (devicePixelRatio > 1 ? 2 : 1);
+        if (m.width !== s) { m.width = s; m.height = s; }
+        const mc = m.getContext('2d')!;
+        mc.imageSmoothingQuality = 'high';
+        mc.drawImage(canvas, 0, 0, s, s);
+      });
+      const size = OUT[platform];
+      $('pf-spec').textContent = t(`spec_${platform}`, { s: size });
+    });
+  }
+
+  // --- Sürükleme ve iki parmakla yakınlaştırma ---
+  const frame = $('pf-frame');
+  const pts = new Map<number, { x: number; y: number }>();
+  let pinch0 = 0, scale0 = 1;
+  frame.addEventListener('pointerdown', (e) => { frame.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); scale0 = scale; } });
+  frame.addEventListener('pointermove', (e) => {
+    const p = pts.get(e.pointerId);
+    if (!p || !img) return;
+    const box = frame.getBoundingClientRect().width;
+    if (pts.size === 1) {
+      cx += (e.clientX - p.x) / box; cy += (e.clientY - p.y) / box;
+    }
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      scale = Math.min(maxScale, Math.max(minScale, scale0 * (Math.hypot(a.x - b.x, a.y - b.y) / pinch0)));
+      syncZoom();
+    }
+    clamp(); draw();
+  });
+  const up = (e: PointerEvent) => pts.delete(e.pointerId);
+  frame.addEventListener('pointerup', up);
+  frame.addEventListener('pointercancel', up);
+  frame.addEventListener('wheel', (e) => { e.preventDefault(); scale = Math.min(maxScale, Math.max(minScale, scale * Math.exp(-e.deltaY / 600))); syncZoom(); clamp(); draw(); }, { passive: false });
+  zoomEl.addEventListener('input', () => { scale = fromSlider(Number(zoomEl.value)); clamp(); draw(); });
+
+  $('pf-fit').addEventListener('click', () => { reset(false); draw(); });
+  $('pf-fill').addEventListener('click', () => { reset(true); draw(); });
+  $('pf-rotate').addEventListener('click', () => { rot = (rot + 90) % 360; reset(true); draw(); });
+
+  root.querySelectorAll<HTMLButtonElement>('.platforms button').forEach((b) => b.addEventListener('click', () => {
+    platform = b.dataset.p as P;
+    root.querySelectorAll('.platforms button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    draw();
+  }));
+  root.querySelectorAll<HTMLButtonElement>('.sw[data-bg]').forEach((b) => b.addEventListener('click', () => {
+    bg = b.dataset.bg!;
+    root.querySelectorAll('.sw').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    draw();
+  }));
+  const color = $<HTMLInputElement>('pf-color');
+  color.addEventListener('input', () => { bg = color.value; root.querySelectorAll('.sw').forEach((x) => x.setAttribute('aria-pressed', String(x === color.parentElement))); draw(); });
+
+  // --- Dışa aktarma: hafif keskinleştirme + yüksek kaliteli JPG ---
+  function sharpen(c: CanvasRenderingContext2D, size: number, amount = 0.35) {
+    const id = c.getImageData(0, 0, size, size);
+    const s = id.data, o = new Uint8ClampedArray(s);
+    const W = size * 4;
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const i = y * W + x * 4;
+        for (let k = 0; k < 3; k++) {
+          const v = s[i + k] * 5 - s[i + k - 4] - s[i + k + 4] - s[i + k - W] - s[i + k + W];
+          o[i + k] = s[i + k] + (v - s[i + k]) * amount;
+        }
+      }
+    }
+    id.data.set(o);
+    c.putImageData(id, 0, 0);
+  }
+  async function exportBlob(): Promise<Blob> {
+    const size = OUT[platform];
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const x = c.getContext('2d', { willReadFrequently: true })!;
+    render(x, size);
+    sharpen(x, size);
+    const blob = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.92));
+    c.width = c.height = 0;
+    return blob;
+  }
+  const fileName = () => `${name}-${platform}-${OUT[platform]}.jpg`;
+  $('pf-dl').addEventListener('click', async () => {
+    const blob = await exportBlob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = fileName(); a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  });
+  // Telefonda "Fotoğraflara kaydet" için sistemin paylaşım menüsü
+  $('pf-share').addEventListener('click', async () => {
+    const f = new File([await exportBlob()], fileName(), { type: 'image/jpeg' });
+    if ((navigator as any).canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch { /* vazgeçildi */ } }
+  });
+</script>

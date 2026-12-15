@@ -1,0 +1,23 @@
+---
+// MediaCraft logosu: ses dalgası çubuklarından bir "M". Ortadaki kehribar çubuk "kayıtta" lambası.
+// Çubuklar metin rengini (currentColor) alır; açık ve koyu zeminde aynı bileşen kullanılır.
+import { SITE } from '../config';
+
+interface Props { size?: number; wordmark?: boolean }
+const { size = 28, wordmark = true } = Astro.props;
+const H = [28, 15.5, 21, 15.5, 28];
+---
+<span class="logo-lockup">
+  <svg class="logo-mark" viewBox="0 0 30 28" width={(size * 30) / 28} height={size} aria-hidden="true">
+    {H.map((h, i) => (
+      <rect x={i * 6.4} y="0" width="4.4" height={h} rx="2.2" fill={i === 2 ? 'var(--signal)' : 'currentColor'} />
+    ))}
+  </svg>
+  {wordmark && <span class="logo-word">{SITE.name}</span>}
+</span>
+
+<style>
+  .logo-lockup { display: inline-flex; align-items: center; gap: 10px; }
+  .logo-mark { flex: none; }
+  .logo-word { font-family: var(--font-display); font-weight: 700; font-size: 1.28rem; letter-spacing: -0.025em; line-height: 1; }
+</style>

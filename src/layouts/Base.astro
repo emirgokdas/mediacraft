@@ -1,34 +1,66 @@
 ---
 import '../styles/global.css';
 import { SITE } from '../config';
+import { DICTS, alternates, pageUrl, plain, type Lang, type PageId } from '../i18n';
+import Logo from '../components/Logo.astro';
+import Icon from '../components/Icon.astro';
 
 interface Props {
   title: string;
   description: string;
+  lang: Lang;
+  page: PageId | null; // null: dil karşılığı olmayan sayfa (404)
   jsonLd?: object[];
   noindex?: boolean;
+  /** Paylaşım görseli (site köküne göre yol). Verilmezse dilin ana sayfa görseli kullanılır. */
+  ogImage?: string;
 }
-const { title, description, jsonLd = [], noindex = false } = Astro.props;
+const { title, description, lang, page, jsonLd = [], noindex = false, ogImage = `/og/${lang}/home.png` } = Astro.props;
+const d = DICTS[lang];
 const canonical = new URL(Astro.url.pathname, SITE.url).href;
-const fullTitle = Astro.url.pathname === '/' ? `${SITE.name} – ${title}` : `${title} | ${SITE.name}`;
+const isHome = page === 'home';
+const fullTitle = isHome ? `${SITE.name} – ${title}` : `${title} | ${SITE.name}`;
+const alts = page ? alternates(page) : [];
+const abs = (p: string) => new URL(p, SITE.url).href;
+
+// Öneri bandı için: her dilin kendi dilinde "bu sayfa X dilinde de var" metni
+// Telefonda uygulama gibi alt sekme çubuğu
+const TABS = [
+  { key: 'home', icon: 'grid', href: pageUrl(lang, 'home'), on: page === 'home' },
+  { key: 'transcribe', icon: 'wave', href: pageUrl(lang, 'tool:audio'), on: ['tool:audio', 'tool:video', 'tool:srt', 'tool:whatsapp', 'tool:mp3', 'tool:meeting', 'tool:lecture'].includes(String(page)) },
+  { key: 'live', icon: 'mic', href: pageUrl(lang, 'tool:live'), on: page === 'tool:live' },
+  { key: 'photo', icon: 'image', href: `${pageUrl(lang, 'home')}#photo-tools`, on: ['tool:bgremove', 'tool:heic', 'tool:metadata', 'tool:compress', 'tool:resize'].includes(String(page)) || String(page).startsWith('tool:pfp') },
+] as const;
+const bannerData = Object.fromEntries(alts.map((a) => [a.lang, { href: a.href, ...DICTS[a.lang].banner }]));
 ---
 <!doctype html>
-<html lang="en">
+<html lang={d.htmlLang}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{fullTitle}</title>
-    <meta name="description" content={description} />
+    <meta name="description" content={plain(description, lang)} />
     <link rel="canonical" href={canonical} />
     {noindex && <meta name="robots" content="noindex" />}
+    {alts.map((a) => <link rel="alternate" hreflang={a.hreflang} href={abs(a.href)} />)}
+    {page && <link rel="alternate" hreflang="x-default" href={abs(pageUrl('en', page))} />}
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#0F2A2E" />
     <link rel="sitemap" href="/sitemap-index.xml" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content={fullTitle} />
-    <meta property="og:description" content={description} />
+    <meta property="og:description" content={plain(description, lang)} />
     <meta property="og:url" content={canonical} />
     <meta property="og:site_name" content={SITE.name} />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:locale" content={d.htmlLang} />
+    <meta property="og:image" content={abs(ogImage)} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={title} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content={abs(ogImage)} />
     {jsonLd.map((data) => <script type="application/ld+json" set:html={JSON.stringify(data)} />)}
     {SITE.adsenseClient && (
       <script
@@ -39,12 +71,29 @@ const fullTitle = Astro.url.pathname === '/' ? `${SITE.name} – ${title}` : `${
     )}
   </head>
   <body>
+    <div class="lang-banner" id="lang-banner" hidden data-current={lang} data-alts={JSON.stringify(bannerData)}>
+      <div class="container">
+        <span id="lang-banner-text"></span>
+        <a id="lang-banner-go" href="#"></a>
+        <button type="button" class="link-btn" id="lang-banner-x"></button>
+      </div>
+    </div>
     <header class="site">
       <div class="container">
-        <a class="logo" href="/">⚡ {SITE.name}</a>
+        <a class="logo" href={pageUrl(lang, 'home')} aria-label={SITE.name}><Logo /></a>
         <nav>
-          <a href="/#tools">Tools</a>
-          <a href="/about/">About</a>
+          <a href={`${pageUrl(lang, 'home')}#tools`}>{d.nav.tools}</a>
+          <a href={pageUrl(lang, 'legal:about')}>{d.nav.about}</a>
+          {alts.length > 0 && (
+            <details class="lang-menu">
+              <summary aria-label={d.nav.language}><Icon name="globe" size={16} />{lang.toUpperCase()}</summary>
+              <ul>
+                {alts.map((a) => (
+                  <li><a href={a.href} hreflang={a.hreflang} data-lang={a.lang} aria-current={a.lang === lang ? 'true' : undefined}>{a.name}</a></li>
+                ))}
+              </ul>
+            </details>
+          )}
         </nav>
       </div>
     </header>
@@ -53,16 +102,75 @@ const fullTitle = Astro.url.pathname === '/' ? `${SITE.name} – ${title}` : `${
         <slot />
       </div>
     </main>
+    <nav class="tabbar" aria-label={d.nav.tools}>
+      {TABS.map((tb) => (
+        <a href={tb.href} aria-current={tb.on ? 'page' : undefined}>
+          <Icon name={tb.icon} size={22} />
+          <span>{d.nav.tabs[tb.key]}</span>
+        </a>
+      ))}
+    </nav>
     <footer class="site">
       <div class="container">
-        <div>
-          <a href="/about/">About</a>
-          <a href="/privacy/">Privacy Policy</a>
-          <a href="/terms/">Terms</a>
-          <a href="/contact/">Contact</a>
+        <div class="logo-col">
+          <Logo size={24} />
+          <p>{d.home.h1}</p>
         </div>
-        <div>© {new Date().getFullYear()} {SITE.name}</div>
+        <nav>
+          <a href={pageUrl(lang, 'legal:about')}>{d.footer.about}</a>
+          <a href={pageUrl(lang, 'legal:privacy')}>{d.footer.privacy}</a>
+          <a href={pageUrl(lang, 'legal:terms')}>{d.footer.terms}</a>
+          <a href={pageUrl(lang, 'legal:contact')}>{d.footer.contact}</a>
+        </nav>
+        <div class="copy">© {new Date().getFullYear()} {SITE.name}</div>
       </div>
     </footer>
+
+    <script is:inline>
+      // Telefonda iki satıra kısaltılan giriş metni dokununca açılır
+      document.querySelectorAll('.lead').forEach(function (el) { el.addEventListener('click', function () { el.classList.toggle('open'); }); });
+      // Ana sayfada fotoğraf bölümüne gidilince alt çubukta "Fotoğraf" seçili görünsün
+      (function () {
+        var tabs = document.querySelectorAll('.tabbar a');
+        function sync() {
+          if (!document.getElementById('photo-tools')) return;
+          var photo = location.hash === '#photo-tools';
+          tabs.forEach(function (a, i) { if (i === 0 || i === 3) a.toggleAttribute('aria-current', i === (photo ? 3 : 0)); if (a.hasAttribute('aria-current')) a.setAttribute('aria-current', 'page'); });
+        }
+        addEventListener('hashchange', sync); sync();
+      })();
+    </script>
+    <script is:inline>
+      // Dil tercihi: kullanıcı bir dil seçtiyse hatırla. Seçim yoksa ve tarayıcı dili farklıysa öneri bandı göster.
+      // (Arama motorları için IP'ye göre otomatik yönlendirme yapılmaz; Googlebot her sürümü görebilmeli.)
+      (function () {
+        var KEY = 'mc-lang';
+        var banner = document.getElementById('lang-banner');
+        var current = banner.dataset.current;
+        var alts = JSON.parse(banner.dataset.alts || '{}');
+        var saved = null;
+        try { saved = localStorage.getItem(KEY); } catch (e) {}
+        document.querySelectorAll('.lang-menu a[data-lang]').forEach(function (a) {
+          a.addEventListener('click', function () { try { localStorage.setItem(KEY, a.dataset.lang); } catch (e) {} });
+        });
+        if (saved && saved !== current && alts[saved]) { location.replace(alts[saved].href + location.search + location.hash); return; }
+        if (saved) return;
+        var prefs = (navigator.languages || [navigator.language || '']).map(function (l) { return l.slice(0, 2).toLowerCase(); });
+        if (prefs.indexOf(current) === 0) return;
+        var target = prefs.find(function (l) { return l !== current && alts[l]; });
+        if (!target || prefs.indexOf(current) !== -1 && prefs.indexOf(current) < prefs.indexOf(target)) return;
+        var t = alts[target];
+        document.getElementById('lang-banner-text').textContent = t.text;
+        var go = document.getElementById('lang-banner-go');
+        go.textContent = t.action;
+        go.href = t.href;
+        go.addEventListener('click', function () { try { localStorage.setItem(KEY, target); } catch (e) {} });
+        var x = document.getElementById('lang-banner-x');
+        x.textContent = '✕';
+        x.setAttribute('aria-label', t.dismiss);
+        x.addEventListener('click', function () { banner.hidden = true; try { localStorage.setItem(KEY, current); } catch (e) {} });
+        banner.hidden = false;
+      })();
+    </script>
   </body>
 </html>

@@ -14,6 +14,12 @@ export const TOOLS: ToolCard[] = [
     icon: '🎙️',
   },
   {
+    title: 'Live Transcription + AI Summary',
+    description: 'Transcribe your mic or a Zoom/Meet tab in real time, then get key points and action items.',
+    href: '/live-transcription/',
+    icon: '⚡',
+  },
+  {
     title: 'SRT Subtitle Generator',
     description: 'Create SRT or VTT subtitles for any video automatically.',
     href: '/srt-subtitle-generator/',

@@ -1,0 +1,271 @@
+---
+// Transkript hazır olunca ('transcript-ready' olayı) görünür ve özet çıkarır.
+// Motor: Chrome'un yerleşik Summarizer API'si (Gemini Nano) ya da WebGPU'da çalışan küçük bir dil modeli.
+---
+<section class="card summary" id="sm" hidden>
+  <h2>✨ AI summary</h2>
+  <p class="hint">Summarized on your device as well. Your transcript is not sent anywhere.</p>
+  <div class="row">
+    <label>Style
+      <select id="sm-style">
+        <option value="points">Key points &amp; action items</option>
+        <option value="short">Short paragraph</option>
+      </select>
+    </label>
+    <label id="sm-engine-wrap" hidden>Engine
+      <select id="sm-engine"></select>
+    </label>
+    <button id="sm-go">Summarize</button>
+  </div>
+  <div class="hint" id="sm-hint"></div>
+  <div class="status" id="sm-status"></div>
+  <div class="bar" id="sm-bar-wrap" hidden><div id="sm-bar"></div></div>
+  <div class="error" id="sm-error" hidden></div>
+  <div class="out" id="sm-out" hidden></div>
+  <div class="actions" id="sm-actions" hidden>
+    <button class="secondary" id="sm-copy">Copy summary</button>
+  </div>
+</section>
+
+<style>
+  .summary { margin-top: 20px; }
+  .summary h2 { margin: 0 0 4px; font-size: 1.2rem; }
+  .row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin: 12px 0 4px; }
+  .row label { display: flex; flex-direction: column; gap: 4px; font-size: .9rem; font-weight: 600; }
+  .hint { color: var(--muted); font-size: .88rem; margin: 4px 0; }
+  .status { margin: 8px 0 4px; font-size: .95rem; min-height: 1.2em; }
+  .bar { height: 6px; background: var(--border); border-radius: 999px; overflow: hidden; }
+  .bar div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .error { color: var(--danger); font-size: .95rem; margin: 8px 0; }
+  .out { margin-top: 12px; padding: 14px 18px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); white-space: normal; }
+  .out :global(p) { margin: 0 0 8px; }
+  .out :global(ul) { margin: 0 0 8px; padding-left: 20px; }
+  .out :global(li) { margin-bottom: 4px; }
+  .out :global(.live) { white-space: pre-wrap; }
+  .actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+</style>
+
+<script>
+  import { detectDevice } from '../scripts/whisper-client';
+
+  type Engine = 'chrome' | 'llm';
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const section = $('sm');
+  const styleSel = $<HTMLSelectElement>('sm-style');
+  const engineWrap = $('sm-engine-wrap');
+  const engineSel = $<HTMLSelectElement>('sm-engine');
+  const goBtn = $<HTMLButtonElement>('sm-go');
+  const hint = $('sm-hint');
+  const statusEl = $('sm-status');
+  const barWrap = $('sm-bar-wrap');
+  const bar = $('sm-bar');
+  const errorEl = $('sm-error');
+  const out = $('sm-out');
+  const actions = $('sm-actions');
+
+  let transcript = '';
+  let summaryText = '';
+  let engines: Engine[] | null = null;
+  let llmWorker: Worker | null = null;
+
+  const ChromeSummarizer = (globalThis as any).Summarizer;
+
+  async function detectEngines(): Promise<Engine[]> {
+    const list: Engine[] = [];
+    if (ChromeSummarizer) {
+      try {
+        const a = await ChromeSummarizer.availability({ type: 'key-points', format: 'markdown', length: 'medium', outputLanguage: 'en' });
+        if (a && a !== 'unavailable') list.push('chrome');
+      } catch { /* desteklenmiyor */ }
+    }
+    if ((await detectDevice()).device === 'webgpu') list.push('llm');
+    return list;
+  }
+
+  /** Metin büyük ihtimalle İngilizce mi? (Chrome özetleyicisi en iyi İngilizcede çalışıyor) */
+  function looksEnglish(text: string) {
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return false;
+    const common = words.filter((w) => /^(the|and|is|are|to|of|a|in|that|it|you|we|this|for|with)$/.test(w)).length;
+    return common / words.length > 0.08;
+  }
+
+  window.addEventListener('transcript-ready', async (e) => {
+    transcript = (e as CustomEvent).detail.text?.trim() ?? '';
+    if (!transcript) return;
+    section.hidden = false;
+    out.hidden = true;
+    actions.hidden = true;
+    errorEl.hidden = true;
+    statusEl.textContent = '';
+
+    engines ??= await detectEngines();
+    if (!engines.length) {
+      goBtn.disabled = true;
+      hint.textContent = 'Summaries need Chrome with built-in AI, or a browser with WebGPU (Chrome or Edge on desktop).';
+      return;
+    }
+    goBtn.disabled = false;
+    engineSel.innerHTML = '';
+    for (const en of engines) {
+      const o = document.createElement('option');
+      o.value = en;
+      o.textContent = en === 'chrome'
+        ? 'Chrome built-in AI (fast, best for English)'
+        : 'Local language model (any language, ~1 GB first download)';
+      engineSel.append(o);
+    }
+    engineWrap.hidden = engines.length < 2;
+    // İngilizce ise Chrome'un hızlı özetleyicisi, değilse (Türkçe vs.) her dili bilen yerel model
+    const preferChrome = engines.includes('chrome') && (looksEnglish(transcript) || !engines.includes('llm'));
+    engineSel.value = preferChrome ? 'chrome' : 'llm';
+    updateHint();
+    section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
+  function updateHint() {
+    hint.textContent = engineSel.value === 'llm'
+      ? 'The first summary downloads a language model (~1 GB). After that it is cached in your browser.'
+      : '';
+  }
+  engineSel.addEventListener('change', updateHint);
+
+  // --- Görüntüleme: madde işaretlerini listeye çevir (HTML enjekte etmeden) ---
+  function render(text: string) {
+    out.innerHTML = '';
+    let ul: HTMLUListElement | null = null;
+    for (const raw of text.split('\n')) {
+      const lineText = raw.replace(/\*\*(.+?)\*\*/g, '$1').trim();
+      if (!lineText) { ul = null; continue; }
+      const m = lineText.match(/^([-*•]|\d+[.)])\s+(.*)$/);
+      if (m) {
+        ul ??= out.appendChild(document.createElement('ul'));
+        ul.appendChild(document.createElement('li')).textContent = m[2];
+      } else {
+        ul = null;
+        out.appendChild(document.createElement('p')).textContent = lineText.replace(/^#+\s*/, '');
+      }
+    }
+  }
+  function streamText(text: string) {
+    out.hidden = false;
+    let live = out.querySelector('.live');
+    if (!live) { out.innerHTML = ''; live = out.appendChild(document.createElement('div')); live.className = 'live'; }
+    live.textContent = text;
+  }
+
+  function finish(text: string) {
+    summaryText = text.trim();
+    out.hidden = false;
+    render(summaryText);
+    actions.hidden = false;
+    barWrap.hidden = true;
+    statusEl.textContent = '✅ Summary ready';
+    goBtn.disabled = false;
+    goBtn.textContent = 'Summarize again';
+  }
+  function fail(msg: string) {
+    errorEl.hidden = false;
+    errorEl.textContent = `Could not create a summary: ${msg}`;
+    statusEl.textContent = '';
+    barWrap.hidden = true;
+    goBtn.disabled = false;
+  }
+
+  // --- Chrome yerleşik özetleyici ---
+  async function summarizeChrome(style: 'points' | 'short') {
+    statusEl.textContent = 'Preparing Chrome built-in AI…';
+    const create = (type: string) => ChromeSummarizer.create({
+      type,
+      format: 'markdown',
+      length: style === 'points' ? 'long' : 'medium',
+      outputLanguage: 'en',
+      sharedContext: 'A transcript of spoken audio, such as a meeting, lecture, interview or voice note.',
+      monitor(m: any) {
+        m.addEventListener('downloadprogress', (ev: any) => {
+          barWrap.hidden = false;
+          bar.style.width = `${Math.round(ev.loaded * 100)}%`;
+          statusEl.textContent = `Chrome is downloading its AI model… ${Math.round(ev.loaded * 100)}% (one time)`;
+        });
+      },
+    });
+
+    const finalType = style === 'points' ? 'key-points' : 'tldr';
+    const summarizer = await create(finalType);
+    const quota: number = summarizer.inputQuota ?? 4000;
+    const fits = async (t: string) =>
+      summarizer.measureInputUsage ? (await summarizer.measureInputUsage(t)) <= quota * 0.9 : t.length < quota * 3;
+
+    let text = transcript;
+    // Çok uzunsa: parçaları özetle, sonra özetlerin özetini çıkar
+    for (let round = 0; round < 3 && !(await fits(text)); round++) {
+      const size = Math.max(2000, Math.floor(quota * 2.5));
+      const parts: string[] = [];
+      for (let i = 0; i < text.length; i += size) parts.push(text.slice(i, i + size));
+      const partial = await create('key-points');
+      const notes: string[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        statusEl.textContent = `Reading part ${i + 1} of ${parts.length}…`;
+        notes.push(await partial.summarize(parts[i]));
+      }
+      partial.destroy?.();
+      text = notes.join('\n');
+    }
+
+    statusEl.textContent = 'Writing summary…';
+    barWrap.hidden = true;
+    let acc = '';
+    if (summarizer.summarizeStreaming) {
+      for await (const chunk of summarizer.summarizeStreaming(text)) {
+        acc = chunk.startsWith(acc) ? chunk : acc + chunk; // eski sürümler tüm metni, yenileri parçayı gönderir
+        streamText(acc);
+      }
+    } else {
+      acc = await summarizer.summarize(text);
+    }
+    summarizer.destroy?.();
+    finish(acc);
+  }
+
+  // --- Yerel dil modeli (WebGPU) ---
+  function summarizeLlm(style: 'points' | 'short') {
+    llmWorker ??= new Worker(new URL('../scripts/summary.worker.ts', import.meta.url), { type: 'module' });
+    let acc = '';
+    llmWorker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'status') statusEl.textContent = m.text;
+      else if (m.type === 'load') {
+        barWrap.hidden = false;
+        bar.style.width = `${m.progress}%`;
+        statusEl.textContent = `Downloading summary model… ${Math.round(m.progress)}% (one time)`;
+      } else if (m.type === 'partial') {
+        barWrap.hidden = true;
+        acc += m.text;
+        streamText(acc);
+      } else if (m.type === 'done') finish(m.text);
+      else if (m.type === 'error') fail(m.message);
+    };
+    llmWorker.onerror = (e) => fail(e.message || 'The summary model crashed (the device may be out of memory).');
+    llmWorker.postMessage({ type: 'summarize', text: transcript, style });
+  }
+
+  goBtn.addEventListener('click', async () => {
+    goBtn.disabled = true;
+    errorEl.hidden = true;
+    actions.hidden = true;
+    const style = styleSel.value as 'points' | 'short';
+    try {
+      if (engineSel.value === 'chrome') await summarizeChrome(style);
+      else summarizeLlm(style);
+    } catch (err: any) {
+      fail(err?.message ?? String(err));
+    }
+  });
+
+  $('sm-copy').addEventListener('click', async (e) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    await navigator.clipboard.writeText(summaryText);
+    b.textContent = 'Copied!';
+    setTimeout(() => (b.textContent = 'Copy summary'), 1500);
+  });
+</script>

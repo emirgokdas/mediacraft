@@ -1,0 +1,8 @@
+# Cloudflare Pages ayarları (wrangler pages deploy bunu okur)
+name = "mediacraft"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-01"
+
+# Özet için Workers AI (ücretsiz plan: günde 10.000 neuron; aşılırsa istek hata verir, ücret çıkmaz)
+[ai]
+binding = "AI"

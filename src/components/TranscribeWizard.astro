@@ -1,0 +1,1257 @@
+---
+// Adım adım transkripsiyon: kaynak → ayarlar → transkript → özet. Tüm metinler dil sözlüğünden gelir.
+import { DICTS, rich, spokenLanguageOptions, type Lang } from '../i18n';
+import { PROFILES } from '../scripts/summarize';
+import Icon, { type IconName } from './Icon.astro';
+
+interface Props {
+  lang: Lang;
+  /** choose: önce "dosya mı canlı mı" sorulur · file: doğrudan dosya seçimi · live: doğrudan ses kaynağı seçimi */
+  start?: 'choose' | 'file' | 'live';
+  defaultFormat?: 'txt' | 'srt' | 'vtt';
+  accept?: string;
+}
+const { lang, start = 'choose', defaultFormat = 'txt', accept = 'audio/*,video/*' } = Astro.props;
+const d = DICTS[lang];
+const w = d.wizard;
+
+const SOURCES = [
+  { id: 'mic', icon: 'mic' as IconName, title: w.srcMicTitle, desc: w.srcMicDesc },
+  { id: 'meeting', icon: 'users' as IconName, title: w.srcMeetingTitle, desc: w.srcMeetingDesc },
+  { id: 'system', icon: 'monitor' as IconName, title: w.srcSystemTitle, desc: w.srcSystemDesc },
+  { id: 'tab', icon: 'browser' as IconName, title: w.srcTabTitle, desc: w.srcTabDesc },
+];
+const PROFILE_ICON: Record<string, IconName> = {
+  actions: 'list-check', executive: 'chart', client: 'send', minutes: 'notes', keypoints: 'key', study: 'cap', tldr: 'zap',
+};
+const MODELS = [
+  { id: 'onnx-community/whisper-tiny', title: w.modelFast, meta: w.modelFastMeta, key: 'tiny' },
+  { id: 'onnx-community/whisper-base', title: w.modelBalanced, meta: w.modelBalancedMeta, key: 'base' },
+  { id: 'onnx-community/whisper-small', title: w.modelAccurate, meta: w.modelAccurateMeta, key: 'small' },
+  { id: 'onnx-community/whisper-large-v3-turbo', title: w.modelBest, meta: w.modelBestMeta, key: 'turbo' },
+];
+// Kaynak ipuçları ve tarayıcıda gösterilecek metinler (HTML'e çevrilmiş halleriyle)
+const clientText = {
+  ...w,
+  hintMeeting: rich(w.hintMeeting, lang),
+  hintSystem: rich(w.hintSystem, lang),
+  hintTab: rich(w.hintTab, lang),
+  profiles: d.profiles,
+  sourceLabels: Object.fromEntries(SOURCES.map((s) => [s.id, s.title])),
+  htmlLang: d.htmlLang,
+};
+---
+<div class="wiz card" id="wz" data-start={start} data-format={defaultFormat} data-i18n={JSON.stringify(clientText)}>
+  <ol class="stepper" aria-label="Progress">
+    <li data-s="0"><span>1</span>{w.stepSource}</li>
+    <li data-s="1"><span>2</span>{w.stepSettings}</li>
+    <li data-s="2"><span>3</span>{w.stepTranscript}</li>
+    <li data-s="3"><span>4</span>{w.stepSummary}</li>
+  </ol>
+
+  <div class="draft" id="wz-draft" hidden>
+    <span id="wz-draft-text"></span>
+    <span class="draft-btns">
+      <button type="button" class="secondary" id="wz-draft-discard">{w.draftDiscard}</button>
+      <button type="button" id="wz-draft-restore">{w.draftRestore}</button>
+    </span>
+  </div>
+
+  <!-- 1. Dosya mı canlı mı -->
+  <section data-step="mode" hidden>
+    <h2>{w.modeTitle}</h2>
+    <p class="sub">{w.modeSub}</p>
+    <div class="choices two">
+      <button type="button" class="choice" data-mode="file">
+        <span class="ic"><Icon name="upload" /></span>
+        <strong>{w.modeFileTitle}</strong>
+        <small>{w.modeFileDesc}</small>
+      </button>
+      <button type="button" class="choice" data-mode="live">
+        <span class="ic rec-ic"><Icon name="record" /></span>
+        <strong>{w.modeLiveTitle}</strong>
+        <small>{w.modeLiveDesc}</small>
+      </button>
+    </div>
+  </section>
+
+  <!-- 2a. Canlı kaynak -->
+  <section data-step="source" hidden>
+    <h2>{w.sourceTitle}</h2>
+    <p class="sub">{w.sourceSub}</p>
+    <div class="choices">
+      {SOURCES.map((s) => (
+        <button type="button" class="choice row" data-source={s.id}>
+          <span class="ic"><Icon name={s.icon} /></span>
+          <span><strong>{s.title}</strong><small>{s.desc}</small></span>
+        </button>
+      ))}
+    </div>
+    <div class="foot"><button type="button" class="link" data-back>{w.back}</button></div>
+  </section>
+
+  <!-- 2b. Dosya -->
+  <section data-step="file" hidden>
+    <h2>{w.fileTitle}</h2>
+    <p class="sub">{w.fileSub}</p>
+    <label class="drop" id="wz-drop">
+      <input id="wz-file" type="file" accept={accept} hidden />
+      <span class="ic"><Icon name="upload" size={26} /></span>
+      <strong>{w.fileDrop}</strong>
+      <small>MP3, WAV, M4A, OGG, FLAC, MP4, MOV, WebM…</small>
+    </label>
+    <div class="foot"><button type="button" class="link" data-back>{w.back}</button></div>
+  </section>
+
+  <!-- 3. Ayarlar -->
+  <section data-step="settings" hidden>
+    <h2>{w.settingsTitle}</h2>
+    <p class="sub picked"><span id="wz-picked"></span> <button type="button" class="link" data-back>{w.change}</button></p>
+
+    <div class="field">
+      <div class="label">{w.accuracy}</div>
+      <div class="choices models">
+        {MODELS.map((m) => (
+          <button type="button" class="choice compact" data-model={m.id} data-key={m.key}>
+            <strong>{m.title}</strong><small>{m.meta}</small>
+          </button>
+        ))}
+      </div>
+      <p class="hint" id="wz-device"></p>
+    </div>
+
+    <div class="grid2">
+      <label class="field">
+        <span class="label">{w.spokenLanguage}</span>
+        <select id="wz-lang">
+          <option value="">{w.autoDetect}</option>
+          {spokenLanguageOptions(lang).map((o) => <option value={o.value} data-code={o.code} selected={o.value === d.whisperLang}>{o.label}</option>)}
+        </select>
+      </label>
+      <label class="field">
+        <span class="label">{w.output}</span>
+        <select id="wz-task">
+          <option value="transcribe">{w.outputSame}</option>
+          <option value="translate">{w.outputEnglish}</option>
+        </select>
+      </label>
+    </div>
+
+    <p class="notice" id="wz-source-hint" hidden></p>
+
+    <div class="foot">
+      <button type="button" class="link" data-back>{w.back}</button>
+      <button type="button" class="primary" id="wz-start">{w.transcribeFile}</button>
+    </div>
+  </section>
+
+  <!-- 4. Kayıt / işleme -->
+  <section data-step="run" hidden>
+    <div class="live-head" id="wz-live-head" hidden>
+      <span class="rec" id="wz-rec"><span class="dot"></span><span id="wz-time">00:00:00</span></span>
+      <div class="meter"><div id="wz-level"></div></div>
+      <div class="spacer"></div>
+      <button type="button" class="secondary" id="wz-pip" hidden>{w.pipOpen}</button>
+      <button type="button" class="secondary" id="wz-reshare" hidden>{w.shareAgain}</button>
+      <button type="button" class="secondary" id="wz-pause">{w.pause}</button>
+      <button type="button" class="primary" id="wz-stop">{w.stopFinish}</button>
+    </div>
+    <div class="status" id="wz-status"></div>
+    <p class="hint keep" id="wz-keep" hidden></p>
+    <div class="bar" id="wz-bar-wrap" hidden><div id="wz-bar"></div></div>
+    <div class="transcript" id="wz-live" aria-live="polite" data-empty={w.liveEmpty}></div>
+  </section>
+
+  <!-- 5. Sonuç -->
+  <section data-step="result" hidden>
+    <div class="result-head">
+      <div>
+        <h2>{w.resultTitle}</h2>
+        <p class="sub" id="wz-meta"></p>
+      </div>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab" data-fmt="txt">{w.tabText}</button>
+        <button type="button" class="tab" data-fmt="srt">SRT</button>
+        <button type="button" class="tab" data-fmt="vtt">VTT</button>
+      </div>
+    </div>
+    <textarea id="wz-output" readonly spellcheck="false"></textarea>
+    <div class="actions">
+      <div class="share-wrap">
+        <button type="button" class="share-btn" data-share="transcript" aria-haspopup="menu" aria-expanded="false"><Icon name="share" size={18} />{w.share}</button>
+        <div class="share-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-via="whatsapp"><Icon name="chat" size={18} />WhatsApp</button>
+          <button type="button" role="menuitem" data-via="email"><Icon name="mail" size={18} />{w.shareEmail}</button>
+          <button type="button" role="menuitem" data-via="telegram"><Icon name="send" size={18} />Telegram</button>
+          <button type="button" role="menuitem" data-via="copy"><Icon name="copy" size={18} />{w.shareCopy}</button>
+          <button type="button" role="menuitem" data-via="native" hidden><Icon name="more" size={18} />{w.shareMore}</button>
+        </div>
+      </div>
+      <button type="button" class="secondary" id="wz-copy">{w.copy}</button>
+      <button type="button" class="secondary" id="wz-download">{w.download}</button>
+    </div>
+
+    <div class="ask" id="wz-ask">
+      <div>
+        <strong>{w.askTitle}</strong>
+        <p>{w.askText}</p>
+      </div>
+      <div class="ask-btns">
+        <button type="button" class="secondary" id="wz-no">{w.noThanks}</button>
+        <button type="button" class="primary" id="wz-yes">{w.yesSummarize}</button>
+      </div>
+    </div>
+    <div class="foot" id="wz-done-foot" hidden>
+      <button type="button" class="link" data-restart>{w.newTranscription}</button>
+      <button type="button" class="link" id="wz-ask-again">{w.createSummary}</button>
+    </div>
+  </section>
+
+  <!-- 6. Özet profili -->
+  <section data-step="profile" hidden>
+    <h2>{w.profileTitle}</h2>
+    <p class="sub">{w.profileSub}</p>
+    <div class="choices profiles">
+      {PROFILES.map((p) => (
+        <button type="button" class="choice row" data-profile={p.id}>
+          <span class="ic"><Icon name={PROFILE_ICON[p.id]} /></span>
+          <span><strong>{d.profiles[p.id].title}</strong><small>{d.profiles[p.id].description}</small></span>
+        </button>
+      ))}
+    </div>
+    <div class="grid2">
+      <label class="field">
+        <span class="label">{w.summaryLanguage}</span>
+        <select id="wz-sum-lang">
+          <option value="same">{w.sumLangSame}</option>
+          <option value="english">{w.sumLangEnglish}</option>
+        </select>
+      </label>
+      <label class="field" id="wz-engine-wrap">
+        <span class="label">{w.engine}</span>
+        <select id="wz-engine"></select>
+      </label>
+    </div>
+    <p class="hint" id="wz-engine-hint"></p>
+    <div class="foot">
+      <button type="button" class="link" id="wz-back-result">{w.backToTranscript}</button>
+      <button type="button" class="primary" id="wz-generate" disabled>{w.createSummary}</button>
+    </div>
+  </section>
+
+  <!-- 7. Özet -->
+  <section data-step="summary" hidden>
+    <h2 id="wz-sum-title">Summary</h2>
+    <div class="status" id="wz-sum-status"></div>
+    <div class="bar" id="wz-sum-bar-wrap" hidden><div id="wz-sum-bar"></div></div>
+    <div class="doc" id="wz-sum-out"></div>
+    <p class="hint credit" id="wz-credit" hidden>Built with Llama</p>
+    <div class="actions" id="wz-sum-actions" hidden>
+      <div class="share-wrap">
+        <button type="button" class="share-btn" data-share="summary" aria-haspopup="menu" aria-expanded="false"><Icon name="share" size={18} />{w.share}</button>
+        <div class="share-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-via="whatsapp"><Icon name="chat" size={18} />WhatsApp</button>
+          <button type="button" role="menuitem" data-via="email"><Icon name="mail" size={18} />{w.shareEmail}</button>
+          <button type="button" role="menuitem" data-via="telegram"><Icon name="send" size={18} />Telegram</button>
+          <button type="button" role="menuitem" data-via="copy"><Icon name="copy" size={18} />{w.shareCopy}</button>
+          <button type="button" role="menuitem" data-via="native" hidden><Icon name="more" size={18} />{w.shareMore}</button>
+        </div>
+      </div>
+      <button type="button" class="secondary" id="wz-sum-copy">{w.copy}</button>
+      <button type="button" class="secondary" id="wz-sum-dl">{w.download}</button>
+    </div>
+    <details class="peek">
+      <summary>{w.showTranscript}</summary>
+      <div id="wz-peek"></div>
+    </details>
+    <div class="foot">
+      <button type="button" class="link" id="wz-other">{w.tryAnother}</button>
+      <button type="button" class="link" data-restart>{w.newTranscription}</button>
+    </div>
+  </section>
+
+  <div class="error" id="wz-error" role="alert" hidden></div>
+</div>
+
+<style>
+  .wiz { padding: 32px; border-radius: 20px; box-shadow: var(--shadow); }
+  .wiz h2 { font-size: 1.45rem; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .hint { color: var(--muted); font-size: .88rem; margin: 10px 0 0; }
+  .label { display: block; font-size: .92rem; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+  .field { display: block; margin-bottom: 22px; }
+  .field select { width: 100%; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 600px) { .grid2 { grid-template-columns: 1fr; } .wiz { padding: 20px; border-radius: 16px; } }
+
+  /* Adım göstergesi: ince ilerleme çizgisi */
+  .stepper { display: flex; list-style: none; padding: 0; margin: 0 0 32px; gap: 6px; }
+  .stepper li { flex: 1; display: flex; align-items: center; gap: 9px; font-size: .88rem; color: var(--muted); padding-bottom: 12px; border-bottom: 2px solid var(--border); transition: border-color .2s, color .2s; }
+  .stepper li span { width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font-size: .78rem; font-weight: 700; border: 1.5px solid var(--border); color: var(--muted); flex: none; font-variant-numeric: tabular-nums; }
+  .stepper li.done { color: var(--text); border-color: var(--teal); }
+  .stepper li.done span { background: var(--teal); border-color: var(--teal); color: var(--surface); }
+  .stepper li.current { color: var(--text); font-weight: 650; border-color: var(--signal); }
+  .stepper li.current span { background: var(--signal); border-color: var(--signal); color: #1B1405; }
+  @media (max-width: 600px) { .stepper li { font-size: 0; gap: 0; justify-content: center; } }
+
+  /* Seçenek kartları */
+  .choices { display: grid; gap: 12px; }
+  .choices.two { grid-template-columns: 1fr 1fr; }
+  .choices.models { grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .choices.profiles { grid-template-columns: 1fr 1fr; margin-bottom: 24px; }
+  @media (max-width: 700px) { .choices.two, .choices.profiles { grid-template-columns: 1fr; } .choices.models { grid-template-columns: 1fr 1fr; } }
+  .choice { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 6px; padding: 20px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); transition: border-color .15s, background .15s, box-shadow .15s; }
+  .choice:hover:not(:disabled) { border-color: var(--teal); background: var(--surface); }
+  .choice:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+  .choice[aria-pressed="true"], .choice[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--teal); background: var(--teal-soft); box-shadow: 0 0 0 1px var(--teal) inset; }
+  .choice[disabled] { opacity: .45; cursor: not-allowed; }
+  .choice[disabled]:hover { border-color: var(--border); }
+  .choice strong { font-family: var(--font-display); font-size: 1.06rem; font-weight: 650; color: var(--text); letter-spacing: -0.01em; }
+  .choice small { color: var(--muted); font-size: .9rem; line-height: 1.45; }
+  .choice .ic { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; flex: none; background: var(--teal-soft); color: var(--teal); margin-bottom: 6px; }
+  .choice[aria-pressed="true"] .ic { background: var(--surface); }
+  .choice .rec-ic { color: #D9481C; }
+  .choices.two .choice { padding: 24px; }
+  .choices.two .choice strong { font-size: 1.2rem; }
+  .choice.row { flex-direction: row; align-items: flex-start; gap: 16px; }
+  .choice.row .ic { margin-bottom: 0; }
+
+  /* Telefon: uygulama gibi sıkı düzen; seçenekler ikon + metin satırları, adımlar ince çizgi */
+  @media (max-width: 720px) {
+    .wiz { padding: 18px 16px 20px; border-radius: 20px; }
+    .wiz h2 { font-size: 1.2rem; }
+    .sub { margin: 0 0 16px; font-size: .92rem; }
+    .stepper { margin: 0 0 18px; gap: 5px; }
+    .stepper li { padding: 0; border-bottom-width: 4px; border-radius: 4px; }
+    .stepper li span { display: none; }
+    .choices { gap: 10px; }
+    .choices.two .choice, .choice { padding: 14px; border-radius: 16px; }
+    .choices.two .choice, .choices:not(.models) .choice { display: grid; grid-template-columns: 44px 1fr; column-gap: 14px; row-gap: 2px; align-items: center; }
+    .choices.two .choice .ic, .choices:not(.models) .choice .ic { grid-row: span 2; margin: 0; width: 44px; height: 44px; }
+    .choices.two .choice strong, .choice strong { font-size: 1.02rem; }
+    .choice small { font-size: .84rem; line-height: 1.4; }
+    .choice.row { display: grid; }
+    .field { margin-bottom: 16px; }
+  }
+  .choice.row > span:last-child { display: flex; flex-direction: column; gap: 4px; }
+  .choice.compact { padding: 14px 16px; gap: 3px; }
+  .choice.compact small { font-size: .82rem; }
+
+  .drop { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 52px 16px; text-align: center; border: 1.5px dashed color-mix(in srgb, var(--teal) 45%, var(--border)); border-radius: 16px; cursor: pointer; background: color-mix(in srgb, var(--teal-soft) 45%, transparent); transition: border-color .15s, background .15s; }
+  .drop:hover, .drop.over { border-color: var(--teal); background: var(--teal-soft); }
+  .drop .ic { width: 56px; height: 56px; border-radius: 16px; display: grid; place-items: center; background: var(--surface); color: var(--teal); box-shadow: var(--shadow); margin-bottom: 6px; }
+  .drop strong { font-family: var(--font-display); font-size: 1.1rem; font-weight: 650; }
+  .drop small { color: var(--muted); }
+
+  .picked { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .picked span { color: var(--text); font-weight: 600; }
+  .notice { background: var(--teal-soft); border-left: 3px solid var(--teal); border-radius: 0 10px 10px 0; padding: 12px 16px; font-size: .93rem; margin: 0 0 22px; }
+
+  .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 28px; gap: 12px; flex-wrap: wrap; }
+  .link { all: unset; cursor: pointer; color: var(--teal); font-size: .95rem; font-weight: 600; }
+  .link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; background: transparent; color: var(--accent-hover); }
+  .link:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 4px; }
+  .primary { padding: 13px 24px; font-size: 1.02rem; }
+
+  /* Çalışma ekranı */
+  .live-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+  .spacer { flex: 1; }
+  .rec { display: inline-flex; align-items: center; gap: 12px; font-family: var(--font-display); font-weight: 650; font-size: 2.1rem; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .rec .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 12px var(--signal); animation: blink 1.4s ease-in-out infinite; }
+  .rec.paused .dot { animation: none; background: #6B8682; box-shadow: none; }
+  @keyframes blink { 50% { opacity: .3; } }
+  .meter { width: 120px; height: 6px; background: var(--border); border-radius: 999px; overflow: hidden; }
+  .meter div { height: 100%; width: 0; background: var(--signal); transition: width .08s; }
+  .status { font-size: .95rem; color: var(--muted); min-height: 1.4em; margin: 8px 0; }
+  .bar { height: 5px; background: var(--border); border-radius: 999px; overflow: hidden; margin-bottom: 14px; }
+  .bar div { height: 100%; width: 0; background: var(--signal); transition: width .3s; }
+  .transcript { overflow-wrap: anywhere; min-height: 260px; max-height: 440px; overflow-y: auto; padding: 4px 2px; white-space: pre-wrap; line-height: 1.7; font-size: 1.02rem; }
+  .transcript:empty::before { content: attr(data-empty); color: var(--muted); }
+  .transcript :global(p) { margin: 0 0 12px; white-space: normal; }
+  .transcript :global(.t) { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; margin-right: 12px; }
+  .transcript :global(.pending) { color: var(--muted); }
+
+  /* Canlı kayıtta stüdyo konsolu */
+  .wiz[data-live="1"] section[data-step="run"] { background: var(--console); color: #DCE8E5; border-radius: 16px; padding: 24px 26px; }
+  .wiz[data-live="1"] .live-head { border-color: #1E3E42; }
+  .wiz[data-live="1"] .rec { color: #F4F7F5; }
+  .wiz[data-live="1"] .meter { background: #1E3E42; }
+  .wiz[data-live="1"] .status, .wiz[data-live="1"] .transcript :global(.t), .wiz[data-live="1"] .transcript :global(.pending) { color: #86A6A1; }
+  .wiz[data-live="1"] .transcript { color: #E6EFED; }
+  .wiz[data-live="1"] .transcript:empty::before { color: #6E8F8A; }
+  .wiz[data-live="1"] .bar { background: #1E3E42; }
+  .wiz[data-live="1"] section[data-step="run"] button.secondary { color: #E6EFED; border-color: #2C5257; }
+  .wiz[data-live="1"] section[data-step="run"] button.secondary:hover:not(:disabled) { background: #12302F; border-color: var(--signal); }
+
+  .wiz[data-live="1"] .keep { color: #86A6A1; margin: 0 0 6px; }
+  .draft { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: -8px 0 24px; padding: 14px 16px; border-radius: 12px; background: var(--teal-soft); border-left: 3px solid var(--signal); font-size: .95rem; }
+  .draft-btns { display: flex; gap: 8px; }
+  .draft button { padding: 8px 14px; }
+
+  /* Sonuç */
+  .result-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .result-head .sub { margin-bottom: 14px; }
+  .tabs { display: flex; gap: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
+  .tab { background: transparent; color: var(--muted); padding: 6px 14px; font-weight: 600; border-radius: 7px; border: 0; }
+  .tab:hover:not(:disabled) { background: var(--teal-soft); color: var(--text); }
+  .tabs .tab.active, .tabs .tab.active:hover { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(15, 42, 46, .12); }
+  textarea { width: 100%; min-height: 280px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text); font: 1rem/1.7 var(--font-body); resize: vertical; }
+  .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  /* Paylaş: sonuç görününce bir kez "doğar" ve halka yayar; menü düğmenin üstünde açılır */
+  .share-wrap { position: relative; margin-right: auto; }
+  .share-btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px; border: 0; cursor: pointer;
+    font: inherit; font-weight: 650; background: var(--signal); color: #1B1405; position: relative; }
+  .share-btn:hover { filter: brightness(1.05); }
+  .share-btn:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }
+  .share-btn.pop { animation: share-pop .6s cubic-bezier(.2,1.4,.4,1) both; }
+  .share-btn.pop::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 0 0 rgba(242,163,58,.55);
+    animation: share-ring 1.3s ease-out .45s 2; pointer-events: none; }
+  @keyframes share-pop { 0% { opacity: 0; transform: translateY(8px) scale(.7); } 100% { opacity: 1; transform: none; } }
+  @keyframes share-ring { to { box-shadow: 0 0 0 14px rgba(242,163,58,0); } }
+  .share-menu { position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 20; min-width: 220px; padding: 6px;
+    background: var(--ink); border-radius: 14px; box-shadow: 0 18px 40px rgba(15,42,46,.28); display: grid; gap: 2px;
+    transform-origin: bottom left; animation: menu-in .18s ease-out both; }
+  .share-menu[hidden] { display: none; }
+  .share-menu button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 9px;
+    background: transparent; color: #E6EFED; font: inherit; font-size: .96rem; text-align: left; cursor: pointer; }
+  .share-menu button:hover, .share-menu button:focus-visible { background: #17393C; outline: none; }
+  .share-menu button :global(svg) { color: var(--signal); flex: none; }
+  @keyframes menu-in { from { opacity: 0; transform: translateY(6px) scale(.96); } }
+  @media (prefers-reduced-motion: reduce) { .share-btn.pop, .share-btn.pop::after, .share-menu { animation: none; } }
+  @media (max-width: 520px) { .share-wrap { margin-right: 0; width: 100%; } .share-btn { width: 100%; justify-content: center; } .actions > .secondary { flex: 1; } }
+  .ask { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-top: 28px; padding: 24px 26px; border-radius: 16px; background: var(--ink); color: #DCE8E5; flex-wrap: wrap; }
+  .ask strong { font-family: var(--font-display); font-size: 1.2rem; font-weight: 650; color: #F4F7F5; }
+  .ask p { margin: 6px 0 0; color: #A9C0BC; font-size: .95rem; max-width: 460px; }
+  .ask-btns { display: flex; gap: 8px; }
+  .ask button.secondary { color: #E6EFED; border-color: #2C5257; }
+  .ask button.secondary:hover:not(:disabled) { background: #12302F; border-color: var(--signal); }
+
+  /* Özet */
+  .doc { padding: 4px 2px; line-height: 1.7; min-height: 120px; overflow-wrap: anywhere; max-width: var(--measure); }
+  .doc :global(h3) { font-size: 1.08rem; margin: 22px 0 8px; }
+  .doc :global(h3:first-child) { margin-top: 0; }
+  .doc :global(p) { margin: 0 0 12px; }
+  .doc :global(ul) { margin: 0 0 12px; padding-left: 22px; }
+  .doc :global(li) { margin-bottom: 6px; }
+  .doc :global(li::marker) { color: var(--teal); }
+  .doc :global(ul.checklist) { list-style: none; padding-left: 0; }
+  .doc :global(ul.checklist li) { display: flex; gap: 12px; align-items: flex-start; }
+  .doc :global(ul.checklist input) { margin-top: 6px; accent-color: var(--teal); width: 16px; height: 16px; }
+  .credit { font-size: .78rem; }
+  .peek { margin-top: 24px; border-top: 1px solid var(--border); padding-top: 14px; }
+  .peek summary { cursor: pointer; color: var(--muted); font-size: .92rem; }
+  .peek div { margin-top: 12px; max-height: 260px; overflow-y: auto; white-space: pre-wrap; font-size: .92rem; color: var(--muted); }
+
+  .error { margin-top: 18px; padding: 12px 16px; border-radius: 10px; background: #FBEDEB; color: var(--danger); font-size: .93rem; border-left: 3px solid var(--danger); }
+  @media (prefers-color-scheme: dark) { .error { background: #2A1414; color: #F2A39C; } }
+</style>
+
+<script>
+  import {
+    detectDevice, dtypeFor, getWorker, clock, toSrt, toVtt, download, type Segment,
+  IS_MOBILE,
+  } from '../scripts/whisper-client';
+  import { LiveCapture, CaptureError, isNoiseText, supportsDisplayAudio, type SourceKind } from '../scripts/live-capture';
+  import { NativeSpeechCapture, NATIVE_SPEECH_OK } from '../scripts/native-speech';
+  import { decodeToMono16k, streamMono16k, DecodeError } from '../scripts/decode-audio';
+  import { Chunker, transcribePiece, CloudError, type Seg } from '../scripts/cloud-transcribe';
+  import {
+    detectEngines, pickEngine, summarize, renderMarkdown, SummaryError,
+    type ProfileId, type Engine,
+  } from '../scripts/summarize';
+
+  type Step = 'mode' | 'source' | 'file' | 'settings' | 'run' | 'result' | 'profile' | 'summary';
+  type Fmt = 'txt' | 'srt' | 'vtt';
+
+  const root = document.getElementById('wz')!;
+  // Sayfa dilindeki metinler; {x} yer tutucuları doldurulur
+  const T = JSON.parse(root.dataset.i18n!);
+  const t = (key: string, params: Record<string, string | number> = {}) =>
+    String(T[key] ?? key).replace(/\{(\w+)\}/g, (_m, k) => String(params[k] ?? ''));
+  const CAPTURE_ERRORS: Record<string, string> = {
+    denied: 'errDenied', nomic: 'errNoMic', 'noaudio-tab': 'errNoAudioTab', 'noaudio-system': 'errNoAudioSystem', 'noaudio-mac': 'errNoAudioMac',
+  };
+  const ENGINE_LABELS: Record<Engine, string> = { prompt: t('engPrompt'), llm: t('engLlm'), cloud: t('engCloud'), summarizer: t('engSummarizer') };
+  const q = <T extends HTMLElement>(sel: string) => root.querySelector(sel) as T;
+  const qa = <T extends HTMLElement>(sel: string) => Array.from(root.querySelectorAll<T>(sel));
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+  const STEP_INDEX: Record<Step, number> = { mode: 0, source: 0, file: 0, settings: 1, run: 2, result: 2, profile: 3, summary: 3 };
+  const SOURCE_INFO: Record<SourceKind, { label: string; hint: string }> = {
+    mic: { label: T.sourceLabels.mic, hint: '' },
+    meeting: { label: T.sourceLabels.meeting, hint: T.hintMeeting },
+    system: { label: T.sourceLabels.system, hint: T.hintSystem },
+    tab: { label: T.sourceLabels.tab, hint: T.hintTab },
+  };
+
+  // --- Durum ---
+  const start = root.dataset.start as 'choose' | 'file' | 'live';
+  let mode: 'file' | 'live' = 'file';
+  let source: SourceKind = 'mic';
+  let file: File | null = null;
+  let model = 'onnx-community/whisper-base';
+  let segments: Segment[] = [];
+  let plainText = '';
+  let duration = 0;
+  let fmt: Fmt = (root.dataset.format as Fmt) || 'txt';
+  let profile: ProfileId | null = null;
+  let summaryText = '';
+  let history: Step[] = [];
+  let current: Step = 'mode';
+  let capture: LiveCapture | NativeSpeechCapture | null = null;
+  let stopping = false;
+  const pending = new Map<number, HTMLElement>();
+  let nextId = 0;
+
+  const errorEl = $('wz-error');
+  function showError(msg: string) { errorEl.hidden = false; errorEl.textContent = msg; }
+  function clearError() { errorEl.hidden = true; }
+
+  // --- Adım geçişleri ---
+  function show(step: Step, remember = true) {
+    if (remember && current !== step && !['run'].includes(current)) history.push(current);
+    current = step;
+    qa('section[data-step]').forEach((s) => (s.hidden = s.dataset.step !== step));
+    const idx = STEP_INDEX[step];
+    qa('.stepper li').forEach((li) => {
+      const i = Number(li.dataset.s);
+      li.classList.toggle('done', i < idx);
+      li.classList.toggle('current', i === idx);
+    });
+    if (!['mode', 'source', 'file'].includes(step)) $('wz-draft').hidden = true;
+    // Gidilecek önceki adım yoksa "Geri" düğmelerini gizle
+    qa<HTMLElement>('[data-back]').forEach((b) => (b.hidden = history.length === 0));
+    clearError();
+  }
+  function back() {
+    const prev = history.pop();
+    if (prev) show(prev, false);
+  }
+  qa('[data-back]').forEach((b) => b.addEventListener('click', back));
+
+  function initial() {
+    history = [];
+    if (start === 'file') { mode = 'file'; show('file', false); }
+    else if (start === 'live') { mode = 'live'; show('source', false); }
+    else show('mode', false);
+  }
+
+  function press(group: string, el: HTMLElement) {
+    qa(group).forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
+  }
+
+  // 1. Mod
+  qa<HTMLButtonElement>('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    press('[data-mode]', b);
+    mode = b.dataset.mode as 'file' | 'live';
+    show(mode === 'file' ? 'file' : 'source');
+  }));
+
+  // 2a. Kaynak
+  if (!supportsDisplayAudio()) {
+    qa<HTMLButtonElement>('[data-source="meeting"],[data-source="system"],[data-source="tab"]').forEach((b) => (b.disabled = true));
+  }
+  qa<HTMLButtonElement>('[data-source]').forEach((b) => b.addEventListener('click', () => {
+    press('[data-source]', b);
+    source = b.dataset.source as SourceKind;
+    openSettings();
+  }));
+
+  // 2b. Dosya
+  const drop = $('wz-drop');
+  const fileInput = $<HTMLInputElement>('wz-file');
+  function setFile(f?: File | null) {
+    if (!f) return;
+    file = f;
+    openSettings();
+  }
+  fileInput.addEventListener('change', () => setFile(fileInput.files?.[0]));
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => setFile((e as DragEvent).dataTransfer?.files?.[0]));
+
+  // 3. Ayarlar
+  const modelBtns = qa<HTMLButtonElement>('[data-model]');
+  const langSel = $<HTMLSelectElement>('wz-lang');
+  const taskSel = $<HTMLSelectElement>('wz-task');
+  const startBtn = $<HTMLButtonElement>('wz-start');
+  modelBtns.forEach((b) => b.addEventListener('click', () => { press('[data-model]', b); model = b.dataset.model!; }));
+
+  // --- Dosya transkripsiyonu telefonda buluta gider. Masaüstünde bir kez çökerse o cihazda da bulut kullanılır. ---
+  const T_CRUMB = 'mc-tr-crumb';
+  const T_SAFE = 'mc-tr-safe';
+  let trSafe = false;
+  try {
+    trSafe = localStorage.getItem(T_SAFE) === '1';
+    const c = Number(localStorage.getItem(T_CRUMB) ?? 0);
+    if (c && Date.now() - c < 15 * 60 * 1000) { trSafe = true; localStorage.setItem(T_SAFE, '1'); showError(t('crashedBefore')); }
+    localStorage.removeItem(T_CRUMB);
+  } catch { /* yok say */ }
+  // Sekmeyi kullanıcı kapatırsa (çökme değil) iz silinsin; çökmede pagehide çalışmaz
+  addEventListener('pagehide', () => { try { localStorage.removeItem(T_CRUMB); } catch { /* yok say */ } });
+  const setTrCrumb = (on: boolean) => { try { on ? localStorage.setItem(T_CRUMB, String(Date.now())) : localStorage.removeItem(T_CRUMB); } catch { /* yok say */ } };
+  const useCloudFile = () => mode === 'file' && (IS_MOBILE || trSafe);
+
+  async function openSettings() {
+    const { device, hasF16, mobile } = await detectDevice();
+    $('wz-picked').textContent = mode === 'file'
+      ? `${file!.name} (${(file!.size / 1024 / 1024).toFixed(1)} MB)`
+      : SOURCE_INFO[source].label;
+    // Model seçenekleri cihaza ve moda göre
+    for (const b of modelBtns) {
+      const key = b.dataset.key;
+      b.disabled = (key === 'turbo' && !(device === 'webgpu' && hasF16))
+        || (key === 'small' && (mobile || (mode === 'live' && device !== 'webgpu')));
+    }
+    // Kalite önce: f16 destekli ekran kartında large-v3-turbo (küçük modeller Türkçe vb. dillerde halüsinasyon görüyor)
+    const gpu16 = device === 'webgpu' && hasF16;
+    const preferred = gpu16 ? 'turbo' : device === 'webgpu' ? 'small' : (mode === 'live' || mobile) ? 'tiny' : 'base';
+    const selected = modelBtns.find((b) => b.getAttribute('aria-pressed') === 'true' && !b.disabled)
+      ?? modelBtns.find((b) => b.dataset.key === preferred)!;
+    press('[data-model]', selected);
+    model = selected.dataset.model!;
+    $('wz-device').textContent = device === 'webgpu' ? t('deviceGpu') : t('deviceCpu');
+
+    // Bulut modunda model seçimi anlamsız: gizle ve nedenini yaz
+    const cloud = useCloudFile();
+    (root.querySelector('.choices.models') as HTMLElement).hidden = cloud;
+    (root.querySelector('.choices.models')!.previousElementSibling as HTMLElement).hidden = cloud;
+    if (cloud) $('wz-device').textContent = t('cloudFileNote');
+
+    const hint = $('wz-source-hint');
+    const text = mode === 'live' ? SOURCE_INFO[source].hint : '';
+    hint.hidden = !text;
+    hint.innerHTML = text;
+    startBtn.textContent = mode === 'live' ? t('startRecording') : t('transcribeFile');
+    show('settings');
+  }
+
+  const settings = async () => {
+    const { device } = await detectDevice();
+    return { model, device, dtype: dtypeFor(model, device), language: langSel.value || null, task: taskSel.value };
+  };
+
+  // 4. Çalıştırma
+  const statusEl = $('wz-status');
+  const barWrap = $('wz-bar-wrap');
+  const bar = $('wz-bar');
+  const liveBox = $('wz-live');
+  const liveHead = $('wz-live-head');
+  const pauseBtn = $<HTMLButtonElement>('wz-pause');
+  const stopBtn = $<HTMLButtonElement>('wz-stop');
+  const recEl = $('wz-rec');
+
+  function setProgress(pct: number | null, text?: string) {
+    barWrap.hidden = pct === null;
+    if (pct !== null) bar.style.width = `${pct}%`;
+    if (text !== undefined) statusEl.textContent = text;
+  }
+
+  const worker = getWorker();
+  worker.onerror = () => fail(t('errCrash'));
+
+  function fail(msg: string) {
+    if (capture?.running) capture.stop();
+    showError(msg);
+    setProgress(null, '');
+  }
+
+  startBtn.addEventListener('click', async () => {
+    clearError();
+    segments = [];
+    plainText = '';
+    duration = 0;
+    summaryText = '';
+    profile = null;
+    pending.clear();
+    liveBox.innerHTML = '';
+    if (mode === 'live') await runLive();
+    else await runFile();
+  });
+
+  // --- Canlı ---
+  const reshareBtn = $<HTMLButtonElement>('wz-reshare');
+  const pipBtn = $<HTMLButtonElement>('wz-pip');
+  const keepEl = $('wz-keep');
+  const PIP_OK = 'documentPictureInPicture' in window;
+  let pip: Window | null = null;
+  let pipEls: Record<string, HTMLElement> = {};
+
+  function addLine(start: number, text: string, cls = '') {
+    const p = document.createElement('p');
+    if (cls) p.className = cls;
+    const t = document.createElement('span');
+    t.className = 't';
+    t.textContent = clock(start);
+    p.append(t, document.createTextNode(text));
+    liveBox.append(p);
+    liveBox.scrollTop = liveBox.scrollHeight;
+    return p;
+  }
+
+  function setLiveStatus(text: string) {
+    statusEl.textContent = text;
+    if (pipEls.st) pipEls.st.textContent = text;
+  }
+  function liveStatus() {
+    if (stopping) setLiveStatus(pending.size ? (pending.size === 1 ? t('finishingOne') : t('finishingMany', { n: pending.size })) : '');
+    else if (capture?.interruption === 'mic') setLiveStatus(t('interruptedMic'));
+    else if (capture?.interruption === 'share') setLiveStatus(t('shareEnded'));
+    else if (capture?.paused) setLiveStatus(t('paused'));
+    else setLiveStatus(pending.size > 3 ? t('fallingBehind', { n: pending.size }) : t('listening'));
+  }
+  function setPaused(paused: boolean) {
+    recEl.classList.toggle('paused', paused);
+    pauseBtn.textContent = paused ? t('resume') : t('pause');
+    if (pipEls.p) pipEls.p.textContent = pauseBtn.textContent;
+    if (pipEls.dot) pipEls.dot.classList.toggle('off', paused);
+  }
+
+  // Taslak: her cümleden sonra tarayıcıya kaydedilir; sekme kapanırsa (özellikle mobilde) metin kaybolmaz
+  const DRAFT_KEY = 'mc-live-draft';
+  function saveDraft() {
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ savedAt: Date.now(), duration: capture?.elapsed ?? duration, segments })); } catch { /* dolu ya da kapalı */ }
+  }
+  function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch { /* yok say */ } }
+  function loadDraft(): { savedAt: number; duration: number; segments: Segment[] } | null {
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null');
+      return d && Array.isArray(d.segments) && d.segments.length ? d : null;
+    } catch { return null; }
+  }
+  function offerDraft() {
+    const d = loadDraft();
+    const box = $('wz-draft');
+    if (!d) { box.hidden = true; return; }
+    const when = new Date(d.savedAt).toLocaleString(T.htmlLang, { dateStyle: 'medium', timeStyle: 'short' });
+    $('wz-draft-text').textContent = t('draftFound', { t: when });
+    box.hidden = false;
+  }
+  $('wz-draft-discard').addEventListener('click', () => { clearDraft(); $('wz-draft').hidden = true; });
+  $('wz-draft-restore').addEventListener('click', () => {
+    const d = loadDraft();
+    if (!d) return;
+    mode = 'live';
+    segments = d.segments;
+    duration = d.duration;
+    plainText = segments.map((x) => x.text).join(' ');
+    $('wz-draft').hidden = true;
+    showResult();
+  });
+
+  // Yüzen pencere (Document Picture-in-Picture; Chrome ve Edge masaüstü)
+  async function openPip() {
+    if (!PIP_OK || pip) return;
+    try {
+      pip = await (window as any).documentPictureInPicture.requestWindow({ width: 380, height: 230 });
+    } catch { pip = null; return; }
+    const doc = pip!.document;
+    document.querySelectorAll('link[rel="stylesheet"], style').forEach((n) => doc.head.appendChild(n.cloneNode(true)));
+    const style = doc.createElement('style');
+    style.textContent = `
+      html, body { margin: 0; height: 100%; background: #0B2124; color: #E6EFED; font-family: var(--font-body, system-ui); }
+      .pip { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; height: 100%; box-sizing: border-box; }
+      .top { display: flex; align-items: center; gap: 12px; }
+      .dot { width: 11px; height: 11px; border-radius: 50%; background: #F2A33A; box-shadow: 0 0 10px #F2A33A; animation: b 1.4s infinite; }
+      .dot.off { animation: none; background: #6B8682; box-shadow: none; }
+      @keyframes b { 50% { opacity: .3; } }
+      .time { font-family: var(--font-display, system-ui); font-weight: 650; font-size: 1.7rem; font-variant-numeric: tabular-nums; color: #F4F7F5; }
+      .meter { flex: 1; height: 5px; background: #1E3E42; border-radius: 9px; overflow: hidden; }
+      .meter div { height: 100%; width: 0; background: #F2A33A; }
+      .line { margin: 0; flex: 1; font-size: .98rem; line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+      .st { margin: 0; font-size: .82rem; color: #86A6A1; }
+      .btns { display: flex; gap: 8px; }
+      .btns button { flex: 1; font: inherit; font-weight: 600; padding: 9px; border-radius: 9px; cursor: pointer; border: 1px solid #2C5257; background: transparent; color: #E6EFED; }
+      .btns .stop { background: #F2A33A; border-color: #F2A33A; color: #1B1405; }`;
+    doc.head.appendChild(style);
+    doc.body.innerHTML = `<div class="pip"><div class="top"><span class="dot"></span><span class="time"></span><div class="meter"><div></div></div></div>
+      <p class="line"></p><p class="st"></p><div class="btns"><button class="p"></button><button class="stop"></button></div></div>`;
+    pipEls = {
+      dot: doc.querySelector('.dot')!, time: doc.querySelector('.time')!, level: doc.querySelector('.meter div')!,
+      line: doc.querySelector('.line')!, st: doc.querySelector('.st')!, p: doc.querySelector('.p')!, s: doc.querySelector('.stop')!,
+    };
+    pipEls.time.textContent = $('wz-time').textContent;
+    pipEls.line.textContent = segments.at(-1)?.text ?? T.liveEmpty;
+    pipEls.st.textContent = statusEl.textContent;
+    pipEls.p.textContent = pauseBtn.textContent;
+    pipEls.s.textContent = T.stopFinish;
+    pipEls.dot.classList.toggle('off', !!capture?.paused);
+    pipEls.p.addEventListener('click', () => pauseBtn.click());
+    pipEls.s.addEventListener('click', () => stopBtn.click());
+    pip!.addEventListener('pagehide', () => { pip = null; pipEls = {}; });
+  }
+  function closePip() { pip?.close(); pip = null; pipEls = {}; }
+  pipBtn.addEventListener('click', openPip);
+
+  /** Telefonda mikrofon: Whisper yerine tarayıcının kendi tanıma motoru (Safari'de model yüklemek sekmeyi çökertiyor). */
+  async function useNativeSpeech() {
+    const { mobile } = await detectDevice();
+    return mobile && NATIVE_SPEECH_OK && source === 'mic' && taskSel.value !== 'translate';
+  }
+
+  async function runLive() {
+    startBtn.disabled = true;
+    root.dataset.live = '1';
+    if (await useNativeSpeech()) return runNativeLive();
+    const s = await settings();
+    capture = new LiveCapture({
+      onSegment: ({ audio, start, end }) => {
+        const id = nextId++;
+        pending.set(id, addLine(start, '…', 'pending'));
+        worker.postMessage({ type: 'segment', id, audio, start, end, ...s }, [audio.buffer]);
+        liveStatus();
+      },
+      onLevel: (rms) => {
+        const w = `${Math.min(100, rms * 600)}%`;
+        $('wz-level').style.width = w;
+        if (pipEls.level) pipEls.level.style.width = w;
+      },
+      onTime: (sec) => {
+        $('wz-time').textContent = clock(sec);
+        if (pipEls.time) pipEls.time.textContent = clock(sec);
+      },
+      onInterrupted: (reason) => {
+        reshareBtn.hidden = reason !== 'share';
+        recEl.classList.add('paused');
+        if (pipEls.dot) pipEls.dot.classList.add('off');
+        liveStatus();
+      },
+      onResumed: () => {
+        reshareBtn.hidden = true;
+        setPaused(!!capture?.paused);
+        liveStatus();
+      },
+    });
+
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'load') setProgress(m.progress, t('downloadingSpeech', { p: Math.round(m.progress) }));
+      else if (m.type === 'ready') { setProgress(null); liveStatus(); }
+      else if (m.type === 'segment-done') {
+        const el = pending.get(m.id);
+        pending.delete(m.id);
+        const text = String(m.text).replace(/\s+/g, ' ').trim();
+        if (isNoiseText(text)) el?.remove();
+        else {
+          segments.push({ start: m.start, end: m.end, text });
+          segments.sort((a, b) => a.start - b.start);
+          if (el) { el.className = ''; el.lastChild!.textContent = text; }
+          if (pipEls.line) pipEls.line.textContent = text;
+          saveDraft();
+        }
+        liveStatus();
+        maybeFinishLive();
+      } else if (m.type === 'error') {
+        if (m.id != null) { pending.get(m.id)?.remove(); pending.delete(m.id); }
+        showError(t('errGeneric', { m: m.message }));
+        maybeFinishLive();
+      }
+    };
+
+    try {
+      await capture.start(source);
+    } catch (err: any) {
+      startBtn.disabled = false;
+      capture = null;
+      return showError(err instanceof CaptureError ? t(CAPTURE_ERRORS[err.code]) : t('errGeneric', { m: err?.message ?? String(err) }));
+    }
+    clearDraft();
+    $('wz-draft').hidden = true;
+    worker.postMessage({ type: 'load', ...s });
+    startBtn.disabled = false;
+    stopping = false;
+    liveHead.hidden = false;
+    reshareBtn.hidden = true;
+    pipBtn.hidden = !PIP_OK;
+    keepEl.hidden = false;
+    keepEl.textContent = PIP_OK ? `${t('keepOpen')} ${t('pipHint')}` : t('keepOpen');
+    setPaused(false);
+    $('wz-time').textContent = '00:00:00';
+    show('run');
+    liveStatus();
+  }
+
+  async function runNativeLive() {
+    const code = langSel.selectedOptions[0]?.dataset.code || T.htmlLang;
+    let interimEl: HTMLElement | null = null;
+    const native = new NativeSpeechCapture(code, {
+      onText: ({ start, end, text }) => {
+        interimEl?.remove(); interimEl = null;
+        if (isNoiseText(text)) return;
+        segments.push({ start, end, text });
+        addLine(start, text, '');
+        if (pipEls.line) pipEls.line.textContent = text;
+        saveDraft();
+        liveStatus();
+      },
+      onInterim: (text) => {
+        if (!text) { interimEl?.remove(); interimEl = null; return; }
+        interimEl ??= addLine(native.elapsed, text, 'pending');
+        interimEl.lastChild!.textContent = text;
+      },
+      onTime: (sec) => {
+        $('wz-time').textContent = clock(sec);
+        if (pipEls.time) pipEls.time.textContent = clock(sec);
+      },
+      onLevel: (rms) => { $('wz-level').style.width = `${Math.min(100, rms * 600)}%`; },
+      onError: (code) => {
+        if (code === 'denied') { showError(t(CAPTURE_ERRORS.denied)); stopLive(); }
+        else if (code === 'other') { showError(t('errGeneric', { m: 'speech recognition stopped' })); stopLive(); }
+      },
+    });
+    capture = native;
+    await native.start();
+    clearDraft();
+    $('wz-draft').hidden = true;
+    startBtn.disabled = false;
+    stopping = false;
+    liveHead.hidden = false;
+    reshareBtn.hidden = true;
+    pipBtn.hidden = true;
+    keepEl.hidden = false;
+    keepEl.textContent = t('nativeSpeechNote');
+    setPaused(false);
+    $('wz-time').textContent = '00:00:00';
+    show('run');
+    liveStatus();
+  }
+
+  pauseBtn.addEventListener('click', () => {
+    if (!capture) return;
+    if (capture.paused) capture.resume();
+    else capture.pause();
+    setPaused(capture.paused);
+    liveStatus();
+  });
+  reshareBtn.addEventListener('click', async () => {
+    try { await capture?.reacquire(); }
+    catch (err: any) { showError(err instanceof CaptureError ? t(CAPTURE_ERRORS[err.code]) : t('errGeneric', { m: err?.message ?? String(err) })); }
+  });
+  stopBtn.addEventListener('click', () => stopLive());
+
+  async function stopLive() {
+    if (!capture || stopping) return;
+    stopping = true;
+    await capture.stop();
+    duration = capture.elapsed;
+    closePip();
+    recEl.classList.add('paused');
+    liveHead.hidden = true;
+    keepEl.hidden = true;
+    liveStatus();
+    maybeFinishLive();
+  }
+
+  function maybeFinishLive() {
+    if (!stopping || pending.size) return;
+    stopping = false;
+    capture = null;
+    plainText = segments.map((s) => s.text).join(' ');
+    if (!segments.length) {
+      statusEl.textContent = '';
+      show('settings', false);
+      return showError(t('errNoSpeechLive'));
+    }
+    showResult();
+  }
+
+  // --- Dosya ---
+  async function runFileCloud() {
+    if (!file) return;
+    root.dataset.live = '0';
+    liveHead.hidden = true;
+    show('run');
+    setProgress(0, t('readingFile'));
+    const language = langSel.selectedOptions[0]?.dataset.code || undefined;
+    const task = taskSel.value;
+    const out: Seg[] = [];
+    let total = 0;
+    let sent = 0;
+    const chunker = new Chunker(async (pcm, start) => {
+      const segs = await transcribePiece(pcm, start, { language, task });
+      out.push(...segs);
+      sent = start + pcm.length / 16000;
+      liveBox.textContent = out.map((x) => x.text).join(' ');
+      liveBox.scrollTop = liveBox.scrollHeight;
+      if (total) setProgress(Math.min(99, (sent / total) * 100), t('transcribing', { p: Math.round(Math.min(99, (sent / total) * 100)) }));
+    });
+    try {
+      await streamMono16k(file, (pcm) => chunker.push(pcm), (_f, d) => { total = d; });
+      await chunker.flush();
+    } catch (err) {
+      show('settings', false);
+      if (err instanceof DecodeError && err.code === 'noaudio') return showError(t('errNoAudioTrack'));
+      if (err instanceof DecodeError && err.code === 'codec') return showError(t('errCodec', { c: err.detail }));
+      if (err instanceof DecodeError) return showError(t('errReadFile'));
+      if (err instanceof CloudError) return showError(t(err.code === 'busy' ? 'trCloudBusy' : err.code === 'offline' ? 'sumCloudOffline' : 'trCloudFailed'));
+      return showError(t('errGeneric', { m: String((err as any)?.message ?? err) }));
+    }
+    setProgress(null, '');
+    duration = total || sent;
+    segments = out;
+    plainText = out.map((x) => x.text).join(' ').trim();
+    if (!plainText) { show('settings', false); return showError(t('errNoSpeechFile')); }
+    showResult();
+  }
+
+  async function runFile() {
+    if (!file) return;
+    if (useCloudFile()) return runFileCloud();
+    root.dataset.live = '0';
+    liveHead.hidden = true;
+    show('run');
+    setTrCrumb(true);
+    setProgress(0, t('readingFile'));
+    let audio: Float32Array;
+    try {
+      audio = await decodeToMono16k(file, (f) => setProgress(f * 100, t('readingFileP', { p: Math.round(f * 100) })));
+    } catch (err) {
+      setTrCrumb(false);
+      show('settings', false);
+      if (err instanceof DecodeError && err.code === 'noaudio') return showError(t('errNoAudioTrack'));
+      if (err instanceof DecodeError && err.code === 'codec') return showError(t('errCodec', { c: err.detail }));
+      return showError(t('errReadFile'));
+    }
+    duration = audio.length / 16000;
+    let live = '';
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'status') setProgress(0, t(m.key, { p: 0 }));
+      else if (m.type === 'load') setProgress(m.progress, t('downloadingSpeech', { p: Math.round(m.progress) }));
+      else if (m.type === 'progress') setProgress(m.progress, t('transcribing', { p: Math.round(m.progress) }));
+      else if (m.type === 'partial-window') { liveBox.textContent = live + m.text; liveBox.scrollTop = liveBox.scrollHeight; }
+      else if (m.type === 'window-done') { if (m.text) live += m.text + '\n'; liveBox.textContent = live; liveBox.scrollTop = liveBox.scrollHeight; }
+      else if (m.type === 'partial') { live += m.text; liveBox.textContent = live; liveBox.scrollTop = liveBox.scrollHeight; }
+      else if (m.type === 'done') {
+        setProgress(null, '');
+        plainText = String(m.text).trim();
+        segments = (m.chunks as { timestamp: [number, number | null]; text: string }[])
+          .filter((c) => c.text.trim())
+          .map((c, i, arr) => {
+            const s = c.timestamp[0] ?? 0;
+            const end = c.timestamp[1] ?? arr[i + 1]?.timestamp[0] ?? duration;
+            return { start: s, end: Math.max(end, s + 0.5), text: c.text.trim() };
+          });
+        setTrCrumb(false);
+        if (!plainText) { show('settings', false); return showError(t('errNoSpeechFile')); }
+        showResult();
+      } else if (m.type === 'error') {
+        setTrCrumb(false);
+        show('settings', false);
+        showError(t('errGeneric', { m: m.message }));
+      }
+    };
+    const s = await settings();
+    worker.postMessage({ type: 'transcribe', audio, duration, ...s }, [audio.buffer]);
+  }
+
+  // 5. Sonuç
+  const output = $<HTMLTextAreaElement>('wz-output');
+  const tabs = qa<HTMLButtonElement>('.tab');
+  function render(kind: Fmt) {
+    if (kind === 'srt') return toSrt(segments);
+    if (kind === 'vtt') return toVtt(segments);
+    return mode === 'live' ? segments.map((s) => s.text).join('\n') : plainText;
+  }
+  function showFormat(kind: Fmt) {
+    fmt = kind;
+    tabs.forEach((t) => t.classList.toggle('active', t.dataset.fmt === kind));
+    output.value = render(kind);
+  }
+  tabs.forEach((t) => t.addEventListener('click', () => showFormat(t.dataset.fmt as Fmt)));
+
+  function showResult() {
+    const mins = duration < 60 ? t('seconds', { n: Math.max(1, Math.round(duration)) }) : t('minutes', { n: Math.round(duration / 60) });
+    const words = plainText.split(/\s+/).filter(Boolean).length;
+    $('wz-meta').textContent = t('resultMeta', { d: mins, w: words.toLocaleString(T.htmlLang) });
+    showFormat(fmt);
+    $('wz-ask').hidden = false;
+    $('wz-done-foot').hidden = true;
+    history = [];
+    show('result', false);
+    popShare('transcript');
+  }
+
+  const baseName = () => (mode === 'file' && file ? file.name.replace(/\.[^.]+$/, '') : `transcript-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}`);
+  // --- Paylaş (WhatsApp, e-posta, Telegram, telefonun paylaşım menüsü) ---
+  const shareUrl = () => `${location.origin}${location.pathname}`;
+  /** WhatsApp/e-posta için markdown'ı düz metne çevirir (WhatsApp *kalın* biçimini korur). */
+  function shareText(kind: 'transcript' | 'summary') {
+    const body = kind === 'summary'
+      ? summaryText
+          .replace(/^#{1,4}\s+(.*)$/gm, '*$1*')
+          .replace(/^\s*[-*]\s+\[[xX]\]\s+/gm, '☑ ')
+          .replace(/^\s*[-*]\s+\[ \]\s+/gm, '☐ ')
+          .replace(/^\s*[-*]\s+/gm, '• ')
+          .replace(/\*\*([^*]+)\*\*/g, '*$1*')
+      : (mode === 'live' ? segments.map((x) => x.text).join('\n') : plainText);
+    return body.trim();
+  }
+  function shareTitle(kind: 'transcript' | 'summary') {
+    return kind === 'summary' && profile ? T.profiles[profile].title : t('shareTitleTranscript');
+  }
+  const withFooter = (text: string) => `${text}\n\n— ${t('sharedWith')} ${shareUrl()}`;
+  function clip(text: string, max: number) {
+    return text.length <= max ? text : `${text.slice(0, max).replace(/\s+\S*$/, '')}…\n\n(${t('shareTrimmed')})`;
+  }
+  function popShare(kind: string) {
+    const btn = root.querySelector<HTMLElement>(`[data-share="${kind}"]`);
+    if (!btn) return;
+    btn.classList.remove('pop');
+    void btn.offsetWidth; // animasyonu yeniden başlat
+    btn.classList.add('pop');
+  }
+  async function nativeShare(kind: 'transcript' | 'summary') {
+    const title = shareTitle(kind);
+    const text = shareText(kind);
+    // Çok uzun metinler bazı uygulamalarda kesilir; dosya olarak paylaş
+    if (text.length > 20000) {
+      const f = new File([text], `${baseName()}${kind === 'summary' ? `-${profile}` : ''}.txt`, { type: 'text/plain' });
+      if ((navigator as any).canShare?.({ files: [f] })) return navigator.share({ title, files: [f], text: `${title} — ${shareUrl()}` });
+    }
+    return navigator.share({ title, text: withFooter(text) });
+  }
+  function closeMenus() {
+    qa<HTMLElement>('.share-menu').forEach((m) => (m.hidden = true));
+    qa<HTMLElement>('.share-btn').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  }
+  qa<HTMLButtonElement>('.share-btn').forEach((btn) => {
+    const kind = btn.dataset.share as 'transcript' | 'summary';
+    const menu = btn.nextElementSibling as HTMLElement;
+    if (navigator.share) (menu.querySelector('[data-via="native"]') as HTMLElement).hidden = false;
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      // Telefonda doğrudan sistemin paylaşım menüsü (WhatsApp, Mail, Mesajlar…)
+      if (IS_MOBILE && navigator.share) {
+        try { await nativeShare(kind); clearDraft(); } catch { /* vazgeçildi */ }
+        return;
+      }
+      const open = menu.hidden;
+      closeMenus();
+      menu.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      if (open) (menu.querySelector('button:not([hidden])') as HTMLElement)?.focus();
+    });
+    menu.addEventListener('click', async (e) => {
+      const item = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-via]');
+      if (!item) return;
+      const via = item.dataset.via;
+      const title = shareTitle(kind);
+      const text = shareText(kind);
+      if (via === 'whatsapp') window.open(`https://wa.me/?text=${encodeURIComponent(withFooter(clip(text, 3500)))}`, '_blank', 'noopener');
+      else if (via === 'telegram') window.open(`https://t.me/share/url?url=${encodeURIComponent(shareUrl())}&text=${encodeURIComponent(clip(text, 3000))}`, '_blank', 'noopener');
+      else if (via === 'email') location.href = `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(withFooter(clip(text, 1800)))}`;
+      else if (via === 'copy') { await navigator.clipboard.writeText(withFooter(text)); item.lastChild!.textContent = t('copied'); setTimeout(() => (item.lastChild!.textContent = t('shareCopy')), 1500); return; }
+      else if (via === 'native') { try { await nativeShare(kind); } catch { /* vazgeçildi */ } }
+      clearDraft();
+      closeMenus();
+    });
+  });
+  document.addEventListener('click', (e) => { if (!(e.target as HTMLElement).closest('.share-wrap')) closeMenus(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+
+  async function copyFrom(btn: HTMLButtonElement, text: string) {
+    await navigator.clipboard.writeText(text);
+    const label = btn.textContent;
+    btn.textContent = t('copied');
+    setTimeout(() => (btn.textContent = label), 1500);
+  }
+  // Metin kopyalanınca ya da indirilince güvende sayılır: kurtarma taslağı silinir
+  $<HTMLButtonElement>('wz-copy').addEventListener('click', (e) => { copyFrom(e.currentTarget as HTMLButtonElement, output.value); clearDraft(); });
+  $('wz-download').addEventListener('click', () => { download(output.value, `${baseName()}.${fmt}`); clearDraft(); });
+
+  $('wz-no').addEventListener('click', () => { $('wz-ask').hidden = true; $('wz-done-foot').hidden = false; });
+  $('wz-ask-again').addEventListener('click', () => openProfiles());
+  $('wz-yes').addEventListener('click', () => openProfiles());
+
+  // 6. Profil
+  const engineSel = $<HTMLSelectElement>('wz-engine');
+  const generateBtn = $<HTMLButtonElement>('wz-generate');
+  qa<HTMLButtonElement>('[data-profile]').forEach((b) => b.addEventListener('click', () => {
+    press('[data-profile]', b);
+    profile = b.dataset.profile as ProfileId;
+    generateBtn.disabled = !engineSel.options.length;
+  }));
+
+  async function openProfiles() {
+    show('profile');
+    const engines = await detectEngines();
+    const best = pickEngine(engines, plainText);
+    engineSel.innerHTML = '';
+    for (const en of engines) {
+      const o = document.createElement('option');
+      o.value = en;
+      o.textContent = ENGINE_LABELS[en];
+      engineSel.append(o);
+    }
+    $('wz-engine-wrap').hidden = engines.length < 2;
+    if (best) engineSel.value = best;
+    updateEngineHint();
+    generateBtn.disabled = !engines.length || !profile;
+    if (!engines.length) {
+      $('wz-engine-hint').textContent = t('engNone');
+    }
+  }
+  function updateEngineHint() {
+    const v = engineSel.value as Engine;
+    $('wz-engine-hint').textContent = v === 'llm' ? t('engHintLlm') : v === 'cloud' ? t('engHintCloud') : v === 'summarizer' ? t('engHintSummarizer') : '';
+  }
+  engineSel.addEventListener('change', updateEngineHint);
+  $('wz-back-result').addEventListener('click', () => show('result', false));
+
+  // 7. Özet
+  const sumOut = $('wz-sum-out');
+  const sumStatus = $('wz-sum-status');
+  const sumBarWrap = $('wz-sum-bar-wrap');
+  const sumBar = $('wz-sum-bar');
+  generateBtn.addEventListener('click', async () => {
+    if (!profile) return;
+        $('wz-sum-title').textContent = T.profiles[profile].title;
+    $('wz-peek').textContent = plainText;
+    sumOut.innerHTML = '';
+    summaryText = '';
+    $('wz-sum-actions').hidden = true;
+    $('wz-credit').hidden = engineSel.value !== 'llm';
+    show('summary');
+    sumStatus.textContent = t('starting');
+    try {
+      // Çeviri yapıldıysa transkript İngilizce; yoksa kullanıcının seçtiği konuşma dili (otomatikse metinden tahmin)
+      const spoken = taskSel.value === 'translate' ? 'english' : (langSel.value || null);
+      const result = await summarize(plainText, profile, engineSel.value as Engine, $<HTMLSelectElement>('wz-sum-lang').value as 'same' | 'english', spoken, {
+        onStatus: (key, params) => (sumStatus.textContent = t(key, params)),
+        onProgress: (pct) => { sumBarWrap.hidden = pct >= 100; sumBar.style.width = `${pct}%`; },
+        onPartial: (text) => { sumBarWrap.hidden = true; renderMarkdown(sumOut, text); },
+      });
+      summaryText = String(result).trim();
+      renderMarkdown(sumOut, summaryText);
+      sumStatus.textContent = '';
+      sumBarWrap.hidden = true;
+      $('wz-sum-actions').hidden = false;
+      show('summary', false);
+      popShare('summary');
+    } catch (err: any) {
+      sumStatus.textContent = '';
+      sumBarWrap.hidden = true;
+      showError(err instanceof SummaryError ? t(err.key) : t('errSummary', { m: err?.message ?? String(err) }));
+    }
+  });
+  $<HTMLButtonElement>('wz-sum-copy').addEventListener('click', (e) => copyFrom(e.currentTarget as HTMLButtonElement, summaryText));
+  $('wz-sum-dl').addEventListener('click', () => download(summaryText, `${baseName()}-${profile}.md`));
+  $('wz-other').addEventListener('click', () => show('profile', false));
+
+  qa('[data-restart]').forEach((b) => b.addEventListener('click', () => {
+    clearDraft();
+    file = null;
+    fileInput.value = '';
+    qa('[aria-pressed]').forEach((el) => el.removeAttribute('aria-pressed'));
+    initial();
+  }));
+
+  // Kayıt sürerken sayfadan çıkmadan önce uyar
+  window.addEventListener('beforeunload', (e) => {
+    if (capture?.running || current === 'run') { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  initial();
+  offerDraft();
+</script>

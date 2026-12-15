@@ -1,0 +1,16 @@
+---
+import Base from './Base.astro';
+import Sections from '../components/Sections.astro';
+import { DICTS, fill, type Lang, type LegalKey } from '../i18n';
+
+interface Props { lang: Lang; page: LegalKey }
+const { lang, page } = Astro.props;
+const c = DICTS[lang].legal[page];
+const title = fill(c.title, lang);
+---
+<Base title={title} description={c.description} lang={lang} page={`legal:${page}`}>
+  <article class="prose">
+    <h1>{title}</h1>
+    <Sections sections={c.sections} lang={lang} />
+  </article>
+</Base>

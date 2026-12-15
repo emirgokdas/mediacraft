@@ -1,0 +1,16 @@
+---
+// Sözlükteki bölümleri (başlık, paragraf, numaralı/numarasız liste) çizer.
+import { rich, type Lang } from '../i18n';
+import type { Section } from '../i18n/types';
+
+interface Props { sections: Section[]; lang: Lang }
+const { sections, lang } = Astro.props;
+---
+{sections.map((s) => (
+  <>
+    {s.h2 && <h2>{s.h2}</h2>}
+    {s.p?.map((t) => <p set:html={rich(t, lang)} />)}
+    {s.ol && <ol>{s.ol.map((t) => <li set:html={rich(t, lang)} />)}</ol>}
+    {s.ul && <ul>{s.ul.map((t) => <li set:html={rich(t, lang)} />)}</ul>}
+  </>
+))}

@@ -1,4 +1,6 @@
 ---
+import { LANGUAGES } from '../data/languages';
+
 interface Props {
   defaultTask?: 'transcribe' | 'translate';
   defaultFormat?: 'txt' | 'srt' | 'vtt';
@@ -6,14 +8,6 @@ interface Props {
 }
 const { defaultTask = 'transcribe', defaultFormat = 'txt', accept = 'audio/*,video/*' } = Astro.props;
 
-const LANGUAGES: [string, string][] = [
-  ['', 'Auto-detect'], ['english', 'English'], ['spanish', 'Spanish'], ['french', 'French'],
-  ['german', 'German'], ['italian', 'Italian'], ['portuguese', 'Portuguese'], ['dutch', 'Dutch'],
-  ['turkish', 'Turkish'], ['russian', 'Russian'], ['ukrainian', 'Ukrainian'], ['polish', 'Polish'],
-  ['arabic', 'Arabic'], ['hindi', 'Hindi'], ['japanese', 'Japanese'], ['korean', 'Korean'],
-  ['chinese', 'Chinese'], ['indonesian', 'Indonesian'], ['vietnamese', 'Vietnamese'], ['swedish', 'Swedish'],
-  ['greek', 'Greek'], ['czech', 'Czech'], ['romanian', 'Romanian'], ['hebrew', 'Hebrew'],
-];
 ---
 <div class="card transcriber" data-default-format={defaultFormat}>
   <label class="drop" id="tr-drop">
@@ -27,10 +21,10 @@ const LANGUAGES: [string, string][] = [
   <div class="options">
     <label>Model
       <select id="tr-model">
-        <option value="onnx-community/whisper-tiny">Tiny – fastest (~40 MB)</option>
-        <option value="onnx-community/whisper-base" selected>Base – balanced (~80 MB)</option>
-        <option value="onnx-community/whisper-small">Small – more accurate (~250 MB)</option>
-        <option value="onnx-community/whisper-large-v3-turbo" data-webgpu-f16>Large v3 Turbo – best (~800 MB, GPU only)</option>
+        <option value="onnx-community/whisper-tiny">Tiny – fastest, smallest download</option>
+        <option value="onnx-community/whisper-base" selected>Base – balanced (~210 MB)</option>
+        <option value="onnx-community/whisper-small">Small – more accurate, larger download</option>
+        <option value="onnx-community/whisper-large-v3-turbo" data-webgpu-f16>Large v3 Turbo – best, largest download (GPU only)</option>
       </select>
     </label>
     <label>Language
@@ -95,7 +89,13 @@ const LANGUAGES: [string, string][] = [
 </style>
 
 <script>
+  import {
+    detectDevice, dtypeFor, setupModelSelect, getWorker,
+    toSrt, toVtt, download, announceTranscript, type Segment,
+  } from '../scripts/whisper-client';
+
   type Chunk = { timestamp: [number, number | null]; text: string };
+  type Fmt = 'txt' | 'srt' | 'vtt';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const root = document.querySelector('.transcriber') as HTMLElement;
@@ -115,35 +115,13 @@ const LANGUAGES: [string, string][] = [
   const output = $<HTMLTextAreaElement>('tr-output');
   const copyBtn = $<HTMLButtonElement>('tr-copy');
   const dlBtn = $<HTMLButtonElement>('tr-download');
-  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'));
+  const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('.tab'));
 
   let file: File | null = null;
-  let device: 'webgpu' | 'wasm' = 'wasm';
-  let hasF16 = false;
   let result: { text: string; chunks: Chunk[]; duration: number } | null = null;
-  let fmt = (root.dataset.defaultFormat as 'txt' | 'srt' | 'vtt') || 'txt';
-  let worker: Worker | null = null;
+  let fmt = (root.dataset.defaultFormat as Fmt) || 'txt';
 
-  // --- Donanım tespiti ---
-  (async () => {
-    try {
-      const gpu = (navigator as any).gpu;
-      const adapter = gpu ? await gpu.requestAdapter() : null;
-      if (adapter) {
-        device = 'webgpu';
-        hasF16 = adapter.features.has('shader-f16');
-      }
-    } catch { /* WASM'a düş */ }
-    const turbo = modelSel.querySelector<HTMLOptionElement>('[data-webgpu-f16]')!;
-    if (!(device === 'webgpu' && hasF16)) {
-      turbo.disabled = true;
-      turbo.textContent += ' – not supported on this device';
-    }
-    if (device === 'wasm') modelSel.value = 'onnx-community/whisper-tiny';
-    deviceInfo.textContent = device === 'webgpu'
-      ? '⚡ GPU acceleration available'
-      : 'Running on CPU (slower). For best speed use Chrome or Edge on desktop.';
-  })();
+  setupModelSelect(modelSel).then((msg) => (deviceInfo.textContent = msg));
 
   // --- Dosya seçimi ---
   function setFile(f: File | undefined | null) {
@@ -177,16 +155,8 @@ const LANGUAGES: [string, string][] = [
     }
   }
 
-  // --- Format dönüştürücüler ---
-  function ts(sec: number, sep: ',' | '.') {
-    const ms = Math.max(0, Math.round(sec * 1000));
-    const h = Math.floor(ms / 3600000);
-    const m = Math.floor((ms % 3600000) / 60000);
-    const s = Math.floor((ms % 60000) / 1000);
-    const r = ms % 1000;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}${sep}${String(r).padStart(3, '0')}`;
-  }
-  function segments() {
+  // --- Çıktı formatları ---
+  function segments(): Segment[] {
     if (!result) return [];
     return result.chunks
       .filter((c) => c.text.trim())
@@ -196,21 +166,17 @@ const LANGUAGES: [string, string][] = [
         return { start, end: Math.max(end, start + 0.5), text: c.text.trim() };
       });
   }
-  function render(kind: 'txt' | 'srt' | 'vtt') {
+  function render(kind: Fmt) {
     if (!result) return '';
     if (kind === 'txt') return result.text.trim();
-    const segs = segments();
-    if (kind === 'srt') {
-      return segs.map((s, i) => `${i + 1}\n${ts(s.start, ',')} --> ${ts(s.end, ',')}\n${s.text}\n`).join('\n');
-    }
-    return 'WEBVTT\n\n' + segs.map((s) => `${ts(s.start, '.')} --> ${ts(s.end, '.')}\n${s.text}\n`).join('\n');
+    return kind === 'srt' ? toSrt(segments()) : toVtt(segments());
   }
-  function showFormat(kind: 'txt' | 'srt' | 'vtt') {
+  function showFormat(kind: Fmt) {
     fmt = kind;
     tabs.forEach((t) => t.classList.toggle('active', t.dataset.fmt === kind));
     output.value = render(kind);
   }
-  tabs.forEach((t) => t.addEventListener('click', () => showFormat(t.dataset.fmt as any)));
+  tabs.forEach((t) => t.addEventListener('click', () => showFormat(t.dataset.fmt as Fmt)));
 
   copyBtn.addEventListener('click', async () => {
     await navigator.clipboard.writeText(output.value);
@@ -219,11 +185,7 @@ const LANGUAGES: [string, string][] = [
   });
   dlBtn.addEventListener('click', () => {
     const base = (file?.name ?? 'transcript').replace(/\.[^.]+$/, '');
-    const mime = fmt === 'vtt' ? 'text/vtt' : 'text/plain';
-    const url = URL.createObjectURL(new Blob([output.value], { type: `${mime};charset=utf-8` }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: `${base}.${fmt}` });
-    a.click();
-    URL.revokeObjectURL(url);
+    download(output.value, `${base}.${fmt}`);
   });
 
   // --- Ana akış ---
@@ -253,14 +215,10 @@ const LANGUAGES: [string, string][] = [
       return fail('This file could not be decoded. Try converting it to MP3 or WAV first.');
     }
     const duration = audio.length / 16000;
-
+    const { device } = await detectDevice();
     const model = modelSel.value;
-    const isTurbo = model.includes('large-v3-turbo');
-    const dtype = device === 'webgpu'
-      ? { encoder_model: isTurbo ? 'fp16' : 'fp32', decoder_model_merged: 'q4' }
-      : 'q8';
 
-    worker ??= new Worker(new URL('../scripts/whisper.worker.ts', import.meta.url), { type: 'module' });
+    const worker = getWorker();
     let live = '';
     const started = performance.now();
 
@@ -290,6 +248,7 @@ const LANGUAGES: [string, string][] = [
           showFormat(fmt);
           startBtn.disabled = false;
           startBtn.textContent = 'Transcribe again';
+          announceTranscript(m.text);
           break;
         }
         case 'error':
@@ -300,7 +259,7 @@ const LANGUAGES: [string, string][] = [
     worker.onerror = (e) => fail(e.message || 'Worker crashed (the device may be out of memory). Try a smaller model.');
 
     worker.postMessage(
-      { type: 'transcribe', audio, duration, model, device, dtype, language: langSel.value || null, task: taskSel.value },
+      { type: 'transcribe', audio, duration, model, device, dtype: dtypeFor(model, device), language: langSel.value || null, task: taskSel.value },
       [audio.buffer],
     );
   });

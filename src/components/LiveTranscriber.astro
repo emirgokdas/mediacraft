@@ -1,0 +1,508 @@
+---
+import { LANGUAGES } from '../data/languages';
+---
+<div class="card live">
+  <div class="options">
+    <label>Audio source
+      <select id="lv-source">
+        <option value="mic">🎙️ Microphone</option>
+        <option value="meeting">👥 Meeting: computer audio + my microphone</option>
+        <option value="system">🖥️ Computer audio (Teams, Zoom, Discord app…)</option>
+        <option value="tab">🌐 Browser tab (Google Meet, YouTube…)</option>
+      </select>
+    </label>
+    <label>Model
+      <select id="lv-model">
+        <option value="onnx-community/whisper-tiny">Tiny – fastest, smallest download</option>
+        <option value="onnx-community/whisper-base" selected>Base – balanced (~210 MB)</option>
+        <option value="onnx-community/whisper-small">Small – more accurate, needs a good GPU</option>
+      </select>
+    </label>
+    <label>Language
+      <select id="lv-lang">
+        {LANGUAGES.map(([v, l]) => <option value={v}>{l}</option>)}
+      </select>
+    </label>
+    <label>Task
+      <select id="lv-task">
+        <option value="transcribe">Transcribe (same language)</option>
+        <option value="translate">Translate to English</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="controls">
+    <button id="lv-start">● Start listening</button>
+    <button id="lv-pause" class="secondary" hidden>Pause</button>
+    <button id="lv-stop" class="secondary" hidden>■ Stop</button>
+    <span class="rec" id="lv-rec" hidden><span class="dot"></span><span id="lv-time">00:00:00</span></span>
+    <div class="meter" id="lv-meter" hidden><div id="lv-level"></div></div>
+  </div>
+  <div class="hint" id="lv-source-hint"></div>
+  <div class="hint" id="lv-device"></div>
+  <div class="status" id="lv-status"></div>
+  <div class="bar" id="lv-bar-wrap" hidden><div id="lv-bar"></div></div>
+  <div id="lv-error" class="error" hidden></div>
+
+  <div id="lv-transcript" class="transcript" aria-live="polite">
+    <p class="placeholder">Your transcript will appear here as you speak. Text is created on your device; audio is never uploaded or stored.</p>
+  </div>
+
+  <div class="result-actions" id="lv-actions" hidden>
+    <button class="secondary" id="lv-copy">Copy</button>
+    <button class="secondary" id="lv-dl-srt">Download SRT</button>
+    <button id="lv-dl-txt">Download TXT</button>
+  </div>
+</div>
+
+<style>
+  .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .options label { display: flex; flex-direction: column; gap: 4px; font-size: .9rem; font-weight: 600; }
+  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #lv-start { background: #dc2626; }
+  #lv-start:hover:not(:disabled) { background: #b91c1c; }
+  .rec { display: inline-flex; align-items: center; gap: 6px; font: 600 .95rem ui-monospace, monospace; }
+  .rec .dot { width: 10px; height: 10px; border-radius: 50%; background: #dc2626; animation: blink 1s infinite; }
+  .rec.paused .dot { animation: none; background: var(--muted); }
+  @keyframes blink { 50% { opacity: .2; } }
+  .meter { width: 120px; height: 8px; background: var(--border); border-radius: 999px; overflow: hidden; }
+  .meter div { height: 100%; width: 0; background: var(--success); transition: width .08s; }
+  .hint { color: var(--muted); font-size: .88rem; margin-top: 10px; }
+  .status { margin: 10px 0 6px; font-size: .95rem; min-height: 1.4em; }
+  .bar { height: 6px; background: var(--border); border-radius: 999px; overflow: hidden; margin-bottom: 8px; }
+  .bar div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .error { color: var(--danger); font-size: .95rem; margin: 8px 0; }
+  .transcript { margin-top: 12px; min-height: 220px; max-height: 420px; overflow-y: auto; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .transcript :global(p) { margin: 0 0 8px; }
+  .transcript :global(.t) { color: var(--muted); font: .82rem ui-monospace, monospace; margin-right: 10px; }
+  .transcript :global(.pending) { color: var(--muted); font-style: italic; }
+  .transcript .placeholder { color: var(--muted); }
+  .result-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 10px; flex-wrap: wrap; }
+</style>
+
+<script>
+  import {
+    detectDevice, dtypeFor, setupModelSelect, getWorker,
+    clock, toSrt, download, announceTranscript, type Segment,
+  } from '../scripts/whisper-client';
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const sourceSel = $<HTMLSelectElement>('lv-source');
+  const modelSel = $<HTMLSelectElement>('lv-model');
+  const langSel = $<HTMLSelectElement>('lv-lang');
+  const taskSel = $<HTMLSelectElement>('lv-task');
+  const startBtn = $<HTMLButtonElement>('lv-start');
+  const pauseBtn = $<HTMLButtonElement>('lv-pause');
+  const stopBtn = $<HTMLButtonElement>('lv-stop');
+  const recEl = $('lv-rec');
+  const timeEl = $('lv-time');
+  const meter = $('lv-meter');
+  const level = $('lv-level');
+  const deviceEl = $('lv-device');
+  const statusEl = $('lv-status');
+  const barWrap = $('lv-bar-wrap');
+  const bar = $('lv-bar');
+  const errorEl = $('lv-error');
+  const box = $('lv-transcript');
+  const actions = $('lv-actions');
+
+  const SR = 16000;
+  const MAX_SEG = 20;      // saniye: bir parça en fazla bu kadar uzun olur
+  const MIN_SEG = 4;       // saniye: sessizlikte bölmek için en az uzunluk
+  const SILENCE_CUT = 0.7; // saniye: bu kadar sessizlik olunca parçayı kes
+  const MIN_SPEECH = 0.4;  // saniye: bundan az konuşma varsa parçayı hiç gönderme
+
+  // Whisper'ın sessizlikte uydurduğu tipik ifadeler
+  const HALLUCINATIONS = new Set([
+    'you', 'thank you.', 'thank you', 'thanks for watching!', 'thank you for watching.',
+    'thanks for watching.', 'bye.', '.', '...', 'subtitles by the amara.org community',
+  ]);
+
+  setupModelSelect(modelSel).then((msg) => {
+    if (msg.startsWith('Running on CPU')) {
+      modelSel.querySelector<HTMLOptionElement>('[value$="small"]')!.disabled = true;
+      deviceEl.textContent = 'Running on CPU: the Tiny model is recommended for live use. Chrome or Edge on desktop is much faster.';
+    } else {
+      deviceEl.textContent = msg;
+    }
+  });
+  window.addEventListener('error', (e) => stream && showError(e.message));
+  window.addEventListener('unhandledrejection', (e) => stream && showError(String((e as PromiseRejectionEvent).reason?.message ?? (e as PromiseRejectionEvent).reason)));
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    ['tab', 'system', 'meeting'].forEach((v) => (sourceSel.querySelector<HTMLOptionElement>(`[value="${v}"]`)!.disabled = true));
+  }
+  const SOURCE_HINTS: Record<string, string> = {
+    mic: '',
+    meeting: 'Your browser will ask what to share: choose “Entire screen” and switch on “Also share system audio”, then allow the microphone. Use headphones so the other side isn’t picked up twice.',
+    system: 'Captures everything your computer plays, including desktop apps. Choose “Entire screen” and switch on “Also share system audio”. Works on Windows and ChromeOS in Chrome or Edge.',
+    tab: 'Choose the tab with your meeting or video and make sure “Share tab audio” is on.',
+  };
+  const sourceHint = $('lv-source-hint');
+  const updateSourceHint = () => (sourceHint.textContent = SOURCE_HINTS[sourceSel.value] ?? '');
+  sourceSel.addEventListener('change', updateSourceHint);
+  updateSourceHint();
+
+  // --- Durum ---
+  let stream: MediaStream | null = null;
+  let ctx: AudioContext | null = null;
+  let node: AudioWorkletNode | null = null;
+  let resampler: ((x: Float32Array) => Float32Array) | null = null;
+  let active = false;
+  let stopping = false;
+  let elapsed = 0; // kaydedilen süre (saniye, 16 kHz örnek sayısına göre)
+
+  let segChunks: Float32Array[] = [];
+  let segSamples = 0;
+  let segStart = 0;
+  let speechSec = 0;
+  let silenceRun = 0;
+  let noiseFloor = 0.01;
+
+  let nextId = 0;
+  const pending = new Map<number, HTMLElement>();
+  const segments: Segment[] = [];
+
+  // --- Akış ayarları ---
+  async function settings() {
+    const { device } = await detectDevice();
+    const model = modelSel.value;
+    return { model, device, dtype: dtypeFor(model, device), language: langSel.value || null, task: taskSel.value };
+  }
+
+  const worker = getWorker();
+  worker.onmessage = (e) => {
+    const m = e.data;
+    switch (m.type) {
+      case 'status':
+        statusEl.textContent = m.text;
+        break;
+      case 'load':
+        barWrap.hidden = false;
+        bar.style.width = `${m.progress}%`;
+        statusEl.textContent = `Downloading speech model… ${Math.round(m.progress)}% (only the first time)`;
+        break;
+      case 'ready':
+        barWrap.hidden = true;
+        updateStatus();
+        break;
+      case 'segment-done':
+        onSegment(m.id, m.start, m.end, m.text);
+        break;
+      case 'error':
+        if (m.id != null) pending.get(m.id)?.remove(), pending.delete(m.id);
+        showError(m.message);
+        maybeFinish();
+        break;
+    }
+  };
+  worker.onerror = (e) => showError(e.message || 'The speech model crashed (the device may be out of memory). Try the Tiny model.');
+
+  function showError(msg: string) {
+    errorEl.hidden = false;
+    errorEl.textContent = `Something went wrong: ${msg}`;
+  }
+
+  function updateStatus() {
+    if (stopping) {
+      statusEl.textContent = pending.size ? `Finishing… ${pending.size} part(s) left` : '';
+    } else if (active) {
+      statusEl.textContent = pending.size > 3
+        ? `⚠️ Your device is falling behind (${pending.size} parts queued). Try a smaller model.`
+        : 'Listening…';
+    } else if (stream) {
+      statusEl.textContent = 'Paused';
+    }
+  }
+
+  // --- Transkript görünümü ---
+  function line(start: number, text: string, cls = '') {
+    box.querySelector('.placeholder')?.remove();
+    const p = document.createElement('p');
+    if (cls) p.className = cls;
+    const t = document.createElement('span');
+    t.className = 't';
+    t.textContent = clock(start);
+    p.append(t, document.createTextNode(text));
+    return p;
+  }
+  function scrollDown() {
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function onSegment(id: number, start: number, end: number, text: string) {
+    const el = pending.get(id);
+    pending.delete(id);
+    const clean = text.replace(/\s+/g, ' ').trim();
+    const isNoise = !clean || HALLUCINATIONS.has(clean.toLowerCase()) || /^[\[(].*[\])]$/.test(clean);
+    if (isNoise) {
+      el?.remove();
+    } else {
+      segments.push({ start, end, text: clean });
+      segments.sort((a, b) => a.start - b.start);
+      el?.replaceWith(line(start, clean));
+      scrollDown();
+    }
+    updateStatus();
+    maybeFinish();
+  }
+
+  // --- Parça gönderme ---
+  async function flush() {
+    // Önce mevcut parçayı al ve durumu senkron sıfırla (await sırasında gelen sesler kaybolmasın)
+    const len = segSamples / SR;
+    const chunks = segChunks;
+    const total = segSamples;
+    const start = segStart;
+    const enough = len > 0 && speechSec >= MIN_SPEECH;
+    segChunks = [];
+    segSamples = 0;
+    segStart = elapsed;
+    speechSec = 0;
+    silenceRun = 0;
+    if (!enough) return;
+
+    const audio = new Float32Array(total);
+    let o = 0;
+    for (const c of chunks) { audio.set(c, o); o += c.length; }
+    const id = nextId++;
+    const el = line(start, '…', 'pending');
+    box.append(el);
+    pending.set(id, el);
+    scrollDown();
+    updateStatus();
+    worker.postMessage({ type: 'segment', id, audio, start, end: start + len, ...(await settings()) }, [audio.buffer]);
+  }
+
+  function onAudio(raw: Float32Array) {
+    if (!active) return;
+    const block = resampler ? resampler(raw) : raw;
+    if (!block.length) return;
+    const dur = block.length / SR;
+
+    let sum = 0;
+    for (let i = 0; i < block.length; i++) sum += block[i] * block[i];
+    const rms = Math.sqrt(sum / block.length);
+    level.style.width = `${Math.min(100, rms * 600)}%`;
+
+    // Gürültü tabanını takip et: hızlı aşağı, yavaş yukarı
+    noiseFloor = rms < noiseFloor ? noiseFloor * 0.8 + rms * 0.2 : noiseFloor * 0.995 + rms * 0.005;
+    const isSpeech = rms > Math.max(0.006, noiseFloor * 3);
+
+    segChunks.push(block);
+    segSamples += block.length;
+    elapsed += dur;
+    timeEl.textContent = clock(elapsed);
+    if (isSpeech) { speechSec += dur; silenceRun = 0; } else { silenceRun += dur; }
+
+    const len = segSamples / SR;
+    if (speechSec === 0 && len > 1.5) {
+      // Henüz konuşma yok: biriken sessizliği at
+      segChunks = [];
+      segSamples = 0;
+      segStart = elapsed;
+      silenceRun = 0;
+    } else if (len >= MAX_SEG || (len >= MIN_SEG && silenceRun >= SILENCE_CUT)) {
+      flush();
+    }
+  }
+
+  // --- Ses yakalama ---
+  const WORKLET = `
+    class Grab extends AudioWorkletProcessor {
+      constructor() { super(); this.buf = new Float32Array(4096); this.n = 0; }
+      process(inputs) {
+        const ch = inputs[0] && inputs[0][0];
+        if (ch) {
+          for (let i = 0; i < ch.length; i++) {
+            this.buf[this.n++] = ch[i];
+            if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice(0)); this.n = 0; }
+          }
+        }
+        return true;
+      }
+    }
+    registerProcessor('grab', Grab);
+  `;
+
+  function makeResampler(inRate: number) {
+    // Firefox mikrofonu 16 kHz'lik bir AudioContext'e bağlamaya izin vermiyor; elle çeviriyoruz.
+    const ratio = inRate / SR;
+    let pos = 1;
+    let last = 0;
+    return (input: Float32Array) => {
+      const buf = new Float32Array(input.length + 1);
+      buf[0] = last;
+      buf.set(input, 1);
+      const out: number[] = [];
+      const half = Math.floor(ratio / 2);
+      while (pos < buf.length - 1) {
+        // basit kutu filtresi: çevredeki örneklerin ortalaması (aliasing'i azaltır)
+        const i = Math.round(pos);
+        let acc = 0, cnt = 0;
+        for (let k = Math.max(0, i - half); k <= Math.min(buf.length - 1, i + half); k++) { acc += buf[k]; cnt++; }
+        out.push(acc / cnt);
+        pos += ratio;
+      }
+      pos -= buf.length - 1;
+      last = buf[buf.length - 1];
+      return Float32Array.from(out);
+    };
+  }
+
+  async function connect(s: MediaStream) {
+    // Ses kartının kendi örnekleme hızında çalış, 16 kHz'e kendimiz çevir.
+    // (Mikrofonu doğrudan 16 kHz'lik bir AudioContext'e bağlamak bazı Windows ses sürücülerinde sekmeyi çökertebiliyor.)
+    ctx = new AudioContext();
+    resampler = ctx.sampleRate === SR ? null : makeResampler(ctx.sampleRate);
+    // Her ses kanalı (mikrofon, sistem sesi) ayrı kaynak olarak aynı düğüme bağlanır ve toplanır
+    const sources = s.getAudioTracks().map((t) => ctx!.createMediaStreamSource(new MediaStream([t])));
+    await attach(ctx, sources);
+  }
+  async function attach(c: AudioContext, sources: MediaStreamAudioSourceNode[]) {
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+    await c.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    node = new AudioWorkletNode(c, 'grab');
+    node.port.onmessage = (e) => onAudio(e.data);
+    sources.forEach((src) => src.connect(node!));
+    // Bazı tarayıcılar çıkışa bağlı olmayan düğümü çalıştırmıyor; sessiz bir kazançla bağla
+    const mute = c.createGain();
+    mute.gain.value = 0;
+    node.connect(mute).connect(c.destination);
+  }
+
+  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+
+  function micStream() {
+    return navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  }
+
+  /** Sekme ya da tüm ekran paylaşımından sesi alır. */
+  async function displayStream(kind: 'tab' | 'system') {
+    const opts: any = kind === 'tab'
+      ? { video: true, audio: true, preferCurrentTab: false, selfBrowserSurface: 'exclude', systemAudio: 'exclude' }
+      : { video: { displaySurface: 'monitor' }, audio: true, systemAudio: 'include', monitorTypeSurfaces: 'include', selfBrowserSurface: 'exclude' };
+    const s = await navigator.mediaDevices.getDisplayMedia(opts);
+    if (!s.getAudioTracks().length) {
+      s.getTracks().forEach((t) => t.stop());
+      throw new Error(kind === 'tab'
+        ? 'No audio was shared. Pick a browser tab and make sure “Share tab audio” is switched on.'
+        : isMac
+          ? 'No audio was shared. On Mac, sharing the sound of other apps may not be supported; try the tab option for meetings in the browser.'
+          : 'No audio was shared. Choose “Entire screen” and switch on “Also share system audio”.');
+    }
+    return s;
+  }
+
+  async function getStream() {
+    const src = sourceSel.value;
+    if (src === 'mic') return micStream();
+    if (src === 'tab') return displayStream('tab');
+    if (src === 'system') return displayStream('system');
+    // Toplantı modu: bilgisayar sesi (karşı taraf) + mikrofon (sen)
+    const sys = await displayStream('system');
+    try {
+      const mic = await micStream();
+      return new MediaStream([...sys.getTracks(), ...mic.getTracks()]);
+    } catch (err) {
+      sys.getTracks().forEach((t) => t.stop());
+      throw err;
+    }
+  }
+
+  // --- Butonlar ---
+  startBtn.addEventListener('click', async () => {
+    errorEl.hidden = true;
+    startBtn.disabled = true;
+    try {
+      stream = await getStream();
+    } catch (err: any) {
+      startBtn.disabled = false;
+      const denied = err?.name === 'NotAllowedError';
+      return showError(denied ? 'Permission was denied. Allow microphone/screen access in your browser and try again.' : err?.message ?? String(err));
+    }
+    stream.getTracks().forEach((t) => t.addEventListener('ended', () => active && stop()));
+
+    // Yeni oturum: önceki metni temizle
+    segments.length = 0;
+    box.innerHTML = '';
+    elapsed = 0;
+    segStart = 0;
+    noiseFloor = 0.01;
+    stopping = false;
+    actions.hidden = true;
+
+    worker.postMessage({ type: 'load', ...(await settings()) });
+    await connect(stream);
+    active = true;
+    [sourceSel, modelSel, langSel, taskSel].forEach((s) => (s.disabled = true));
+    startBtn.hidden = true;
+    startBtn.disabled = false;
+    pauseBtn.hidden = stopBtn.hidden = recEl.hidden = meter.hidden = false;
+    recEl.classList.remove('paused');
+    pauseBtn.textContent = 'Pause';
+    updateStatus();
+  });
+
+  pauseBtn.addEventListener('click', () => {
+    if (active) {
+      active = false;
+      flush();
+      pauseBtn.textContent = 'Resume';
+      recEl.classList.add('paused');
+      level.style.width = '0';
+    } else {
+      active = true;
+      segStart = elapsed;
+      pauseBtn.textContent = 'Pause';
+      recEl.classList.remove('paused');
+    }
+    updateStatus();
+  });
+
+  async function stop() {
+    active = false;
+    stopping = true;
+    await flush();
+    stream?.getTracks().forEach((t) => t.stop());
+    node?.disconnect();
+    await ctx?.close().catch(() => {});
+    stream = null; ctx = null; node = null;
+    pauseBtn.hidden = stopBtn.hidden = meter.hidden = true;
+    recEl.classList.add('paused');
+    startBtn.hidden = false;
+    startBtn.textContent = '● Start a new recording';
+    [sourceSel, modelSel, langSel, taskSel].forEach((s) => (s.disabled = false));
+    updateStatus();
+    maybeFinish();
+  }
+  stopBtn.addEventListener('click', stop);
+
+  function fullText() {
+    return segments.map((s) => s.text).join(' ');
+  }
+  function maybeFinish() {
+    if (!stopping || pending.size) return;
+    stopping = false;
+    if (!segments.length) {
+      statusEl.textContent = 'No speech was detected.';
+      return;
+    }
+    statusEl.textContent = `✅ Done · ${clock(elapsed)} recorded`;
+    actions.hidden = false;
+    announceTranscript(fullText());
+  }
+
+  $('lv-copy').addEventListener('click', async (e) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    await navigator.clipboard.writeText(segments.map((s) => `[${clock(s.start)}] ${s.text}`).join('\n'));
+    b.textContent = 'Copied!';
+    setTimeout(() => (b.textContent = 'Copy'), 1500);
+  });
+  const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  $('lv-dl-txt').addEventListener('click', () =>
+    download(segments.map((s) => `[${clock(s.start)}] ${s.text}`).join('\n'), `live-transcript-${stamp()}.txt`));
+  $('lv-dl-srt').addEventListener('click', () => download(toSrt(segments), `live-transcript-${stamp()}.srt`));
+</script>

@@ -1,76 +1,118 @@
 ---
+// Araç sayfası şablonu: tüm metinler dil sözlüğünden gelir.
 import Base from './Base.astro';
 import AdSlot from '../components/AdSlot.astro';
-import Faq, { type FaqItem } from '../components/Faq.astro';
+import Sections from '../components/Sections.astro';
+import TranscribeWizard from '../components/TranscribeWizard.astro';
+import ImageTool from '../components/ImageTool.astro';
+import ProfilePhoto, { type Platform } from '../components/ProfilePhoto.astro';
+import Icon, { type IconName } from '../components/Icon.astro';
 import { SITE } from '../config';
-import { TOOLS } from '../data/tools';
+import { DICTS, TOOL_KEYS, pageUrl, plain, rich, type Lang, type ToolKey } from '../i18n';
 
-interface Props {
-  title: string;        // <title> ve schema adı
-  h1: string;
-  description: string;  // meta description (~150 karakter)
-  lead: string;
-  faq: FaqItem[];
-}
-const { title, h1, description, lead, faq } = Astro.props;
-const url = new URL(Astro.url.pathname, SITE.url).href;
+interface Props { lang: Lang; tool: ToolKey }
+const { lang, tool } = Astro.props;
+const d = DICTS[lang];
+const c = d.tools[tool];
+const url = new URL(pageUrl(lang, `tool:${tool}`), SITE.url).href;
+
+// Her sayfanın aramadaki niyete göre başlangıç adımı
+const WIZARD: Partial<Record<ToolKey, { start: 'choose' | 'file' | 'live'; defaultFormat?: 'txt' | 'srt' | 'vtt'; accept?: string }>> = {
+  audio: { start: 'choose' },
+  video: { start: 'file', accept: 'video/*,audio/*' },
+  srt: { start: 'file', defaultFormat: 'srt' },
+  live: { start: 'live' },
+  whatsapp: { start: 'file', accept: '.opus,.ogg,.oga,.m4a,.aac,.mp3,.wav,audio/*' },
+  mp3: { start: 'file', accept: '.mp3,audio/mpeg,audio/*' },
+  meeting: { start: 'choose' },
+  lecture: { start: 'choose' },
+};
+const IMAGE_MODE = { bgremove: 'bg', metadata: 'metadata', heic: 'heic', compress: 'compress', resize: 'resize' } as const;
+const isPfp = (k: ToolKey) => k === 'pfp' || k.startsWith('pfp_');
+const pfpPlatform = tool.startsWith('pfp_') ? (tool.slice(4) as Platform) : undefined;
+const imageMode = IMAGE_MODE[tool as keyof typeof IMAGE_MODE];
+const photoPage = !!imageMode || isPfp(tool);
 
 const jsonLd = [
   {
     '@context': 'https://schema.org',
     '@type': 'WebApplication',
-    name: title,
+    name: plain(c.title, lang),
     url,
-    description,
-    applicationCategory: 'MultimediaApplication',
+    description: plain(c.description, lang),
+    inLanguage: d.htmlLang,
+    applicationCategory: photoPage ? 'PhotographyApplication' : 'MultimediaApplication',
     operatingSystem: 'Any (runs in the browser)',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    image: new URL(`/og/${lang}/${tool}.png`, SITE.url).href,
+    isAccessibleForFree: true,
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: SITE.name, item: new URL(pageUrl(lang, 'home'), SITE.url).href },
+      { '@type': 'ListItem', position: 2, name: d.tools[tool].card.title, item: url },
+    ],
   },
   {
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
-    mainEntity: faq.map((f) => ({
+    inLanguage: d.htmlLang,
+    mainEntity: c.faq.map((f) => ({
       '@type': 'Question',
-      name: f.q,
-      acceptedAnswer: { '@type': 'Answer', text: f.a },
+      name: plain(f.q, lang),
+      acceptedAnswer: { '@type': 'Answer', text: plain(f.a, lang) },
     })),
   },
 ];
-const related = TOOLS.filter((t) => t.href && t.href !== Astro.url.pathname);
+// İlgili araçlar: önce aynı gruptan (ses ya da fotoğraf), sonra diğerlerinden
+// Profil fotoğrafı sayfalarında önce kardeş platform sayfaları gelir
+const isImg = (k: ToolKey) => k in IMAGE_MODE || isPfp(k);
+const sameGroup = TOOL_KEYS.filter((k) => k !== tool && isImg(k) === photoPage);
+const ordered = isPfp(tool) ? [...sameGroup.filter(isPfp), ...sameGroup.filter((k) => !isPfp(k))] : [...sameGroup.filter((k) => !isPfp(k) || k === 'pfp'), ...sameGroup.filter((k) => isPfp(k) && k !== 'pfp')];
+const related = [...ordered, ...TOOL_KEYS.filter((k) => isImg(k) !== photoPage && !(isPfp(k) && k !== 'pfp'))].slice(0, isPfp(tool) ? 9 : 6);
+const TOOL_ICON: Record<ToolKey, IconName> = { audio: 'wave', live: 'mic', srt: 'captions', video: 'film', whatsapp: 'chat', mp3: 'wave', meeting: 'users', lecture: 'cap', bgremove: 'image', compress: 'compress', resize: 'resize', metadata: 'pin', heic: 'phone', pfp: 'face', pfp_instagram: 'face', pfp_whatsapp: 'face', pfp_x: 'face', pfp_linkedin: 'face', pfp_tiktok: 'face', pfp_youtube: 'face' };
+// Sözlükteki rozetlerin başındaki emojiyi at, yerine çizgi ikon kullan
+const BADGE_ICON: IconName[] = ['lock', 'check', 'check', 'check'];
+const badgeText = (b: string) => b.replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, '');
 ---
-<Base title={title} description={description} jsonLd={jsonLd}>
-  <h1>{h1}</h1>
-  <p class="lead">{lead}</p>
-  <div class="badge-row">
-    <span class="badge">🔒 No upload</span>
-    <span class="badge">♾️ No limits</span>
-    <span class="badge">💸 100% free</span>
-    <span class="badge">🙅 No sign-up</span>
-  </div>
+<Base title={c.title} description={c.description} lang={lang} page={`tool:${tool}`} jsonLd={jsonLd} ogImage={`/og/${lang}/${tool}.png`}>
+  <h1>{c.h1}</h1>
+  <p class="lead" set:html={rich(c.lead, lang)} />
+  <ul class="badge-row">
+    {d.badges.map((b, i) => <li class="badge"><Icon name={BADGE_ICON[i]} size={18} />{badgeText(b)}</li>)}
+  </ul>
 
   <AdSlot slot="top" />
-  <slot name="tool" />
+  {isPfp(tool) ? <ProfilePhoto lang={lang} platform={pfpPlatform} /> : imageMode ? <ImageTool lang={lang} mode={imageMode} /> : <TranscribeWizard lang={lang} {...WIZARD[tool]!} />}
   <AdSlot slot="inContent" />
 
   <article class="prose">
-    <slot />
+    <Sections sections={c.sections} lang={lang} />
   </article>
 
-  <Faq items={faq} />
+  <section class="faq">
+    <h2>{d.common.faq}</h2>
+    {c.faq.map((f) => (
+      <details>
+        <summary>{f.q}</summary>
+        <p set:html={rich(f.a, lang)} />
+      </details>
+    ))}
+  </section>
   <AdSlot slot="bottom" />
 
-  {related.length > 0 && (
-    <section>
-      <h2>Related tools</h2>
-      <div class="grid">
-        {related.map((t) => (
-          <a class="card tool-card" href={t.href}>
-            <div class="icon">{t.icon}</div>
-            <h3>{t.title}</h3>
-            <p>{t.description}</p>
-          </a>
-        ))}
-      </div>
-    </section>
-  )}
+  <section>
+    <h2>{d.common.related}</h2>
+    <div class="grid">
+      {related.map((k) => (
+        <a class="card tool-card" href={pageUrl(lang, `tool:${k}`)}>
+          <span class="icon-tile"><Icon name={TOOL_ICON[k]} /></span>
+          <h3>{d.tools[k].card.title}</h3>
+          <p>{d.tools[k].card.description}</p>
+        </a>
+      ))}
+    </div>
+  </section>
 </Base>
